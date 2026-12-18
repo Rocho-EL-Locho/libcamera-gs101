@@ -128,6 +128,11 @@ int DebayerEGL::getShaderVariableLocations(void)
 	lscUniformDataIn_ = glGetUniformLocation(programId_, "tex_lsc");
 	lscGridUniform_ = glGetUniformLocation(programId_, "lsc_grid");
 	lscScaleUniform_ = glGetUniformLocation(programId_, "lsc_scale");
+	toneUniformDataIn_ = glGetUniformLocation(programId_, "tex_tone");
+	toneEnableUniform_ = glGetUniformLocation(programId_, "tone_enable");
+	clutUniformDataIn_ = glGetUniformLocation(programId_, "tex_clut");
+	clutLsbUniform_ = glGetUniformLocation(programId_, "clut_lsb");
+	clutStrengthUniform_ = glGetUniformLocation(programId_, "clut_strength");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
@@ -545,7 +550,71 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	glUniform2fv(lscGridUniform_, 1, lscGrid_);
 	glUniform1f(lscScaleUniform_, lscScale_);
 
+	/*
+	 * Tone curve and colour lookup table
+	 */
+	updateLook(params);
+	glUniform1i(toneUniformDataIn_, toneImage_->texture_unit_uniform_id_);
+	glUniform1f(toneEnableUniform_, params.toneCurveSequence ? 1.0f : 0.0f);
+	glUniform1i(clutUniformDataIn_, clutImage_->texture_unit_uniform_id_);
+	glUniform1f(clutLsbUniform_, params.clutLsb);
+	glUniform1f(clutStrengthUniform_, params.clutSequence ? params.clutStrength : 0.0f);
+
 	return;
+}
+
+void DebayerEGL::updateLook(const DebayerParams &params)
+{
+	/*
+	 * Tone curve: kToneCurveSize x 1 texels, the output in all channels.
+	 * Without a curve a single texel keeps the texture valid, the shader
+	 * uses the gamma then.
+	 */
+	if (!toneImage_ || params.toneCurveSequence != toneCurveSequence_) {
+		toneCurveSequence_ = params.toneCurveSequence;
+		unsigned int width = toneCurveSequence_ ? DebayerParams::kToneCurveSize : 1;
+		std::vector<uint8_t> texels(width * 4, 255);
+		for (unsigned int i = 0; toneCurveSequence_ && i < width; i++) {
+			uint8_t value = std::clamp<int>(std::lround(params.toneCurve[i] * 255.0f), 0, 255);
+			texels[i * 4] = texels[i * 4 + 1] = texels[i * 4 + 2] = value;
+		}
+
+		if (!toneImage_ || toneImage_->width_ != width)
+			toneImage_ = std::make_unique<eGLImage>(GL_RGBA, width, 1, width * 4,
+								GL_TEXTURE3, 3);
+		egl_.createTexture2D(*toneImage_, texels.data());
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+	}
+
+	/*
+	 * Colour lookup table: GLES 2.0 has no 3D textures, the R slices of
+	 * kClutSize x kClutSize (B across, G down) lie side by side. The
+	 * corrections are stored offset by 128 in R (Cb) and G (Cr).
+	 */
+	if (!clutImage_ || params.clutSequence != clutSequence_) {
+		clutSequence_ = params.clutSequence;
+		constexpr unsigned int n = DebayerParams::kClutSize;
+		unsigned int width = clutSequence_ ? n * n : 1;
+		unsigned int height = clutSequence_ ? n : 1;
+		std::vector<uint8_t> texels(width * height * 4, 128);
+		for (unsigned int i = 0; clutSequence_ && i < n * n * n; i++) {
+			unsigned int r = i / (n * n), g = (i / n) % n, b = i % n;
+			unsigned int texel = g * width + r * n + b;
+			texels[texel * 4] = params.clutDelta[i * 2] + 128;
+			texels[texel * 4 + 1] = params.clutDelta[i * 2 + 1] + 128;
+		}
+
+		if (!clutImage_ || clutImage_->width_ != width)
+			clutImage_ = std::make_unique<eGLImage>(GL_RGBA, width, height, width * 4,
+								GL_TEXTURE4, 4);
+		egl_.createTexture2D(*clutImage_, texels.data());
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+		LOG(Debayer, Debug) << "Colour lookup table " << width << "x" << height
+				    << ", sequence " << clutSequence_;
+	}
 }
 
 void DebayerEGL::updateLensShading(const DebayerParams &params)
@@ -791,6 +860,8 @@ void DebayerEGL::stop()
 	eglImageOutCache_.clear();
 	eglImageInCache_.clear();
 	lscImage_.reset();
+	toneImage_.reset();
+	clutImage_.reset();
 
 	if (programId_)
 		glDeleteProgram(programId_);

@@ -37,6 +37,29 @@ struct DebayerParams {
 	static constexpr unsigned int kLscGridHeight = 25;
 	uint32_t lscSequence = 0;
 	std::array<RGB<float>, kLscGridWidth * kLscGridHeight> lscGains;
+
+	/*
+	 * Tone curve after the colour correction, used instead of the gamma
+	 * when toneCurveSequence is not 0: the outputs for the inputs
+	 * (i / (kToneCurveSize - 1))^2, which keeps the steep start of the
+	 * curve exact. The GPU debayer uploads it when the number changes.
+	 */
+	static constexpr unsigned int kToneCurveSize = 256;
+	uint32_t toneCurveSequence = 0;
+	std::array<float, kToneCurveSize> toneCurve;
+
+	/*
+	 * Colour lookup table on the tone mapped RGB: corrections of the
+	 * BT.601 full range chroma (Cb, Cr) relative to the plain conversion,
+	 * on a kClutSize^3 grid indexed [R][G][B] (B fastest), in units of
+	 * clutLsb. clutStrength scales the corrections per frame, 0 means no
+	 * table. The GPU debayer uploads the grid when clutSequence changes.
+	 */
+	static constexpr unsigned int kClutSize = 17;
+	uint32_t clutSequence = 0;
+	float clutLsb = 0.0f;
+	float clutStrength = 0.0f;
+	std::array<int8_t, kClutSize * kClutSize * kClutSize * 2> clutDelta;
 };
 
 } /* namespace libcamera */
