@@ -72,6 +72,8 @@ private:
 	void updateLensShading(const DebayerParams &params);
 	void updateLook(const DebayerParams &params);
 	void updateLtm(const DebayerParams &params);
+	int initDenoiseShader(const std::vector<std::string> &shaderEnv);
+	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -143,6 +145,24 @@ private:
 	std::unique_ptr<eGLImage> ltmImage_;
 	uint32_t ltmSequence_ = 0;
 	bool ltmSupported_ = false;
+
+	/*
+	 * Noise reduction pass on packed raw 10-bit before the debayering,
+	 * into a 16-bit value per pixel in an RGBA8 texture (texture unit 6)
+	 */
+	bool denoise_ = false;
+	GLuint dnProgramId_ = 0;
+	GLint dnAttributeVertex_;
+	GLint dnAttributeTexture_;
+	GLint dnProjMatrix_;
+	GLint dnStrideFactor_;
+	GLint dnTexSize_;
+	GLint dnRawSize_;
+	GLint dnFirstRed_;
+	GLint dnTexRaw_;
+	GLint dnBlackLevel_;
+	GLint dnModel_;
+	std::unique_ptr<eGLImage> dnImage_;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

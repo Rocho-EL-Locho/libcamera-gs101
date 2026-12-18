@@ -81,6 +81,18 @@ uniform float clut_strength;
 uniform sampler2D tex_ltm;
 uniform float ltm_enable;
 
+#if defined (DENOISED)
+/*
+ * The pixels come from the noise reduction pass as 16-bit values in the red
+ * (high byte) and green (low byte) channels of an RGBA8 texture, one texel
+ * per pixel.
+ */
+float dn_value(vec4 texel)
+{
+	return dot(floor(texel.rg * 255.0 + 0.5), vec2(256.0, 1.0)) / 65535.0;
+}
+#endif
+
 #if defined (QUAD_BAYER)
 vec2 quad_cell(vec2 pixel)
 {
@@ -195,6 +207,11 @@ void main(void)
 #if defined (QUAD_BAYER)
 	center_pixel = quad_cell(center_pixel);
 #endif
+#if defined (DENOISED)
+	center_bytes = (center_pixel + 0.5) / tex_size;
+	xcoords = center_bytes.x + vec2(-1.0, 1.0) / tex_size.x;
+	ycoords = center_bytes.y + vec2(-1.0, 1.0) / tex_size.y;
+#else
 	center_bytes.y = center_pixel.y;
 
 	/*
@@ -235,6 +252,7 @@ void main(void)
 	 */
 	xcoords[1] += (fract_x > THRESHOLD_H) ? tex_step.x : 0.0;
 #endif
+#endif /* DENOISED */
 
 	vec2 alternate = mod(center_pixel.xy / 2.0 + tex_bayer_first_red, 2.0);
 #if !defined (QUAD_BAYER)
@@ -297,6 +315,9 @@ void main(void)
 #if defined (QUAD_BAYER)
 	#define fetch(x, y) quad_fetch(vec2(x, y))
 	float C = quad_fetch(center_pixel);
+#elif defined (DENOISED)
+	#define fetch(x, y) dn_value(texture2D(tex_y, vec2(x, y)))
+	float C = fetch(center_bytes.x, center_bytes.y);
 #else
 	#define fetch(x, y) texture2D(tex_y, vec2(x, y)).r
 	float C = texture2D(tex_y, center_bytes).r;

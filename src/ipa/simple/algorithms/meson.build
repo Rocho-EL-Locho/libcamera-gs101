@@ -6,6 +6,7 @@ soft_simple_ipa_algorithms = files([
     'agc.cpp',
     'blc.cpp',
     'ccm.cpp',
+    'denoise.cpp',
     'gcam_ae.cpp',
     'hdrnet.cpp',
     'look.cpp',
