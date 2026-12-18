@@ -49,6 +49,7 @@ namespace ipa::soft::algorithms {
  *       fNumber: 2.0
  *       minExposureTime: 13     # us
  *       maxExposureTime: 66667  # us, preview down to 15 fps
+ *       lowLightGain: 4.0       # above it longer frames before more gain
  *       kp: 0.43
  *       tolerance: 0.03
  *       maxHdrRatio: 4.0
@@ -74,6 +75,7 @@ int GcamAe::init(IPAContext &context, const ValueNode &tuningData)
 	fNumber_ = tuningData["fNumber"].get<float>(2.0f);
 	minExposureMs_ = tuningData["minExposureTime"].get<float>(13.0f) / 1000.0f;
 	maxExposureMs_ = tuningData["maxExposureTime"].get<float>(66667.0f) / 1000.0f;
+	lowLightGain_ = tuningData["lowLightGain"].get<double>(0.0);
 	kp_ = tuningData["kp"].get<double>(0.43);
 	tolerance_ = tuningData["tolerance"].get<double>(0.03);
 	maxHdrRatio_ = tuningData["maxHdrRatio"].get<double>(4.0);
@@ -408,6 +410,20 @@ void GcamAe::process(IPAContext &context,
 	    split.exposure_time_ms > 0.0f) {
 		exposureMs = split.exposure_time_ms;
 		gain = split.overall_gain;
+	}
+
+	/*
+	 * The viewfinder split keeps 1/30 s and raises the gain in the dark.
+	 * Above lowLightGain_ prefer longer frames, down to maxExposureMs_,
+	 * until the gain is back at lowLightGain_ (Android's 15 fps front
+	 * viewfinder): half the gain, less noise.
+	 */
+	if (lowLightGain_ > 0.0 && gain > lowLightGain_ && exposureMs < maxExposureMs_) {
+		double longer = std::min<double>(next / lowLightGain_, maxExposureMs_);
+		if (longer > exposureMs) {
+			exposureMs = longer;
+			gain = next / exposureMs;
+		}
 	}
 
 	applyExposure(context, frameContext, exposureMs, gain);
