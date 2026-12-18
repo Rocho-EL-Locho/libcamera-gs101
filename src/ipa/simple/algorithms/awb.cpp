@@ -14,6 +14,7 @@
 
 #include <libcamera/control_ids.h>
 
+#include "libipa/awb_bayes.h"
 #include "libipa/colours.h"
 #include "simple/ipa_context.h"
 
@@ -23,11 +24,84 @@ LOG_DEFINE_CATEGORY(IPASoftAwb)
 
 namespace ipa::soft::algorithms {
 
+namespace {
+
+/*
+ * The software ISP statistics have no zones, the AWB sees the mean colour of
+ * the whole frame, like the rkisp1 AWB.
+ */
+class SoftAwbStats final : public AwbStats
+{
+public:
+	SoftAwbStats(const RGB<double> &rgbMeans)
+		: rgbMeans_(rgbMeans)
+	{
+		rg_ = rgbMeans_.r() / rgbMeans_.g();
+		bg_ = rgbMeans_.b() / rgbMeans_.g();
+	}
+
+	double computeColourError(const RGB<double> &gains) const override
+	{
+		double deltaR = gains.r() * rg_ - 1.0;
+		double deltaB = gains.b() * bg_ - 1.0;
+
+		return deltaR * deltaR + deltaB * deltaB;
+	}
+
+	RGB<double> rgbMeans() const override
+	{
+		return rgbMeans_;
+	}
+
+private:
+	RGB<double> rgbMeans_;
+	double rg_;
+	double bg_;
+};
+
+} /* namespace */
+
+int Awb::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
+{
+	/*
+	 * Without an algorithm in the tuning file the plain grey world below
+	 * is used. With "bayes" the gains are searched along the grey curve
+	 * of the sensor (colourGains), which also gives the colour temperature
+	 * for the CCM.
+	 */
+	std::string algo = tuningData["algorithm"].get<std::string>("grey");
+	if (algo == "grey")
+		return 0;
+
+	if (algo != "bayes") {
+		LOG(IPASoftAwb, Error) << "Unknown AWB algorithm: " << algo;
+		return -EINVAL;
+	}
+
+	awbAlgo_ = std::make_unique<AwbBayes>();
+	int ret = awbAlgo_->init(tuningData);
+	if (ret)
+		return ret;
+
+	initialCt_ = tuningData["initialColourTemperature"].get<unsigned int>(initialCt_);
+
+	return 0;
+}
+
 int Awb::configure(IPAContext &context,
 		   [[maybe_unused]] const IPAConfigInfo &configInfo)
 {
 	auto &gains = context.activeState.awb.gains;
 	gains = { { 1.0, 1.0, 1.0 } };
+
+	/* Start on the grey curve, the first frames are not green then. */
+	if (awbAlgo_) {
+		auto initial = awbAlgo_->gainsFromColourTemperature(initialCt_);
+		if (initial)
+			gains = { { static_cast<float>(initial->r()), 1.0,
+				    static_cast<float>(initial->b()) } };
+		context.activeState.awb.temperatureK = initialCt_;
+	}
 
 	return 0;
 }
@@ -81,6 +155,27 @@ void Awb::process(IPAContext &context,
 	 * integer underflow.
 	 */
 	const RGB<uint64_t> sum = stats->sum_.max(offset + minValid) - offset;
+
+	if (awbAlgo_) {
+		const RGB<double> means{ { static_cast<double>(sum.r()),
+					   static_cast<double>(sum.g()),
+					   static_cast<double>(sum.b()) } };
+		AwbResult result = awbAlgo_->calculateAwb(SoftAwbStats{ means }, 0);
+
+		auto &gains = context.activeState.awb.gains;
+		gains = { { static_cast<float>(result.gains.r()), 1.0,
+			    static_cast<float>(result.gains.b()) } };
+		context.activeState.awb.temperatureK = result.colourTemperature;
+		metadata.set(controls::ColourTemperature,
+			     context.activeState.awb.temperatureK);
+
+		LOG(IPASoftAwb, Debug)
+			<< "R/G " << sum.r() / static_cast<double>(sum.g())
+			<< " B/G " << sum.b() / static_cast<double>(sum.g())
+			<< " -> gain R/B: " << gains
+			<< "; temperature: " << result.colourTemperature;
+		return;
+	}
 
 	/*
 	 * Calculate red and blue gains for AWB.

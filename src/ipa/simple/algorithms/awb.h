@@ -7,6 +7,10 @@
 
 #pragma once
 
+#include <memory>
+
+#include "libipa/awb.h"
+
 #include "algorithm.h"
 
 namespace libcamera {
@@ -19,6 +23,7 @@ public:
 	Awb() = default;
 	~Awb() = default;
 
+	int init(IPAContext &context, const ValueNode &tuningData) override;
 	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
 	void prepare(IPAContext &context,
 		     const uint32_t frame,
@@ -29,6 +34,10 @@ public:
 		     IPAFrameContext &frameContext,
 		     const SwIspStats *stats,
 		     ControlList &metadata) override;
+
+private:
+	std::unique_ptr<AwbAlgorithm> awbAlgo_;
+	unsigned int initialCt_ = 5000;
 };
 
 } /* namespace ipa::soft::algorithms */
