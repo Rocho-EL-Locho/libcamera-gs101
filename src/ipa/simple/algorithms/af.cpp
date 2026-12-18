@@ -2,15 +2,22 @@
 /*
  * Contrast autofocus for the simple IPA (Pixel 6 port, local)
  *
- * Continuous and triggered contrast AF on the focus statistics of the
- * software ISP (SwIspStats::afSharp): a coarse sweep from infinity towards
- * macro, a fine search around the peak with a parabolic fit, then watching
- * the scene and scanning again when the contrast or the brightness changes.
- * The lens codes of infinity and macro come from the tuning file.
+ * The contrast part of Google's gAF (libg3a, tuning gaf_rear_normal and
+ * actuator_tuning_rear_normal, REA docs/kamera/k6/2026-10-25-k6d-af-rea.md):
+ * logical lens positions 0..324 linear in the lens travel, the calibrated
+ * macro and infinity codes of the module at the logical anchors 14 and 296,
+ * coarse hill climbing with zone dependent steps from position 200, stop two
+ * points below 90 % or three below 85 % of the peak, a fine search with
+ * step 4, and a new search when the focus value changes by more than 20 %
+ * over five statistics. The focus value is the energy of gAF's band-pass
+ * filters (SwStatsCpu).
+ *
+ * Not Android: no phase detection (the PD data of the GN1 would force the
+ * CSIS to 8 bits without the PDP behind it), no face/gyro logic.
  *
  * The statistics come every fourth frame. The lens moves right after a
- * statistics frame and has three frames (about 200 ms) to settle before the
- * next one (AK7377 settles in a few ms), so every statistics frame counts.
+ * statistics frame and has three frames (about 200 ms, gAF settle times
+ * 18..53 ms) to settle before the next one.
  */
 
 #include "af.h"
@@ -28,26 +35,38 @@ namespace ipa::soft::algorithms {
 
 LOG_DEFINE_CATEGORY(IPASoftAf)
 
-/* Centre window of the 16x12 contrast grid: the middle third of the image */
+/* Centre window of the 16x12 focus grid: the middle third of the image */
 static constexpr unsigned int kWinX0 = 5, kWinX1 = 11;
 static constexpr unsigned int kWinY0 = 4, kWinY1 = 8;
 
 int Af::init(IPAContext &context, const ValueNode &tuningData)
 {
-	infinity_ = tuningData["infinity"].get<int32_t>(infinity_);
-	macro_ = tuningData["macro"].get<int32_t>(macro_);
-	macroDioptres_ = tuningData["macroDioptres"].get<float>(macroDioptres_);
-	coarseSteps_ = tuningData["coarseSteps"].get<unsigned int>(coarseSteps_);
-	fineSteps_ = tuningData["fineSteps"].get<unsigned int>(fineSteps_);
-	rescanContrast_ = tuningData["rescanContrast"].get<double>(rescanContrast_);
-	rescanLuma_ = tuningData["rescanLuma"].get<double>(rescanLuma_);
-	rescanFrames_ = tuningData["rescanFrames"].get<unsigned int>(rescanFrames_);
+	infinityDac_ = tuningData["infinity"].get<int32_t>(infinityDac_);
+	macroDac_ = tuningData["macro"].get<int32_t>(macroDac_);
+	range_ = tuningData["range"].get<int>(range_);
+	macroLogical_ = tuningData["macroLogical"].get<int>(macroLogical_);
+	infinityLogical_ = tuningData["infinityLogical"].get<int>(infinityLogical_);
+	macroDistance_ = tuningData["macroDistance"].get<float>(macroDistance_);
+	searchMin_ = tuningData["searchMin"].get<int>(searchMin_);
+	searchMax_ = tuningData["searchMax"].get<int>(searchMax_);
+	start_ = tuningData["start"].get<int>(start_);
+	centre_ = tuningData["centre"].get<int>(centre_);
+	fineStep_ = tuningData["fineStep"].get<int>(fineStep_);
+
+	std::vector<int> from = tuningData["coarseFrom"].get<std::vector<int>>()
+					.value_or(std::vector<int>{ 0, 156, 226, 259, 282 });
+	std::vector<int> step = tuningData["coarseStep"].get<std::vector<int>>()
+					.value_or(std::vector<int>{ 25, 24, 24, 17, 17 });
+	for (size_t i = 0; i < std::min(from.size(), step.size()); i++)
+		coarseZones_.emplace_back(from[i], step[i]);
+	if (coarseZones_.empty())
+		coarseZones_.emplace_back(0, 25);
 
 	context.ctrlMap[&controls::AfMode] =
 		ControlInfo(controls::AfModeValues, controls::AfModeContinuous);
 	context.ctrlMap[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
 	context.ctrlMap[&controls::LensPosition] =
-		ControlInfo(0.0f, macroDioptres_, 0.0f);
+		ControlInfo(0.0f, 1.0f / macroDistance_, 0.0f);
 
 	return 0;
 }
@@ -58,14 +77,11 @@ int Af::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &con
 	if (!enabled_)
 		return 0;
 
-	const auto &lens = context.configuration.lens;
-	infinity_ = std::clamp(infinity_, lens.min, lens.max);
-	macro_ = std::clamp(macro_, lens.min, lens.max);
-
 	mode_ = controls::AfModeContinuous;
 	state_ = controls::AfStateIdle;
 	phase_ = Phase::Idle;
-	startScan(context);
+	position_ = start_;
+	startSearch(context);
 
 	return 0;
 }
@@ -84,19 +100,20 @@ void Af::queueRequest(typename Module::Context &context,
 		phase_ = Phase::Idle;
 		state_ = controls::AfStateIdle;
 		if (mode_ == controls::AfModeContinuous)
-			startScan(context);
+			startSearch(context);
 	}
 
 	const auto &lensPos = controls.get(controls::LensPosition);
 	if (mode_ == controls::AfModeManual && lensPos) {
-		const float f = std::clamp(*lensPos / macroDioptres_, 0.0f, 1.0f);
-		moveTo(context, infinity_ + std::lround(f * (macro_ - infinity_)));
+		/* Dioptres are linear in the logical position (lens travel) */
+		const float d = std::clamp(*lensPos * macroDistance_, 0.0f, 1.0f);
+		moveTo(context, std::lround(infinityLogical_ - d * (infinityLogical_ - macroLogical_)));
 	}
 
 	const auto &trigger = controls.get(controls::AfTrigger);
 	if (mode_ == controls::AfModeAuto && trigger) {
 		if (*trigger == controls::AfTriggerStart)
-			startScan(context);
+			startSearch(context);
 		else if (*trigger == controls::AfTriggerCancel) {
 			phase_ = Phase::Idle;
 			state_ = controls::AfStateIdle;
@@ -104,15 +121,15 @@ void Af::queueRequest(typename Module::Context &context,
 	}
 }
 
-/* Normalised contrast of the centre window and its mean level (8 bit) */
+/* Focus value of the centre window, normalised by its level, and the level */
 double Af::measure(const SwIspStats *stats, double *luma) const
 {
-	uint64_t sharp = 0, count = 0;
+	uint64_t fv = 0, count = 0;
 
 	for (unsigned int y = kWinY0; y < kWinY1; y++) {
 		for (unsigned int x = kWinX0; x < kWinX1; x++) {
 			const unsigned int z = y * SwIspStats::kAfGridWidth + x;
-			sharp += stats->afSharp[z];
+			fv += stats->afSharp[z];
 			count += stats->afCount[z];
 		}
 	}
@@ -132,56 +149,88 @@ double Af::measure(const SwIspStats *stats, double *luma) const
 	if (!count)
 		return 0.0;
 
-	/* Squared differences scale with the square of the brightness */
+	/* The filter energy scales with the square of the brightness */
 	const double l = std::max(*luma, 4.0);
-	return static_cast<double>(sharp) / count / (l * l);
+	return static_cast<double>(fv) / count / (l * l);
 }
 
-void Af::startScan(IPAContext &context)
+int Af::coarseStep(int position) const
 {
-	samples_.clear();
-	step_ = (macro_ - infinity_) / static_cast<int32_t>(std::max(coarseSteps_, 2u) - 1);
-	phase_ = Phase::Coarse;
-	state_ = controls::AfStateScanning;
-	changed_ = 0;
-	moveTo(context, infinity_);
+	int step = coarseZones_.front().second;
+	for (const auto &[from, s] : coarseZones_)
+		if (position >= from)
+			step = s;
+	return step;
 }
 
-void Af::moveTo(IPAContext &context, int32_t position)
+int32_t Af::dac(int position) const
+{
+	const double slope = static_cast<double>(infinityDac_ - macroDac_) /
+			     (infinityLogical_ - macroLogical_);
+	return std::lround(macroDac_ + (position - macroLogical_) * slope);
+}
+
+float Af::dioptres(int position) const
+{
+	const float f = static_cast<float>(infinityLogical_ - position) /
+			(infinityLogical_ - macroLogical_);
+	return std::max(f, 0.0f) / macroDistance_;
+}
+
+void Af::moveTo(IPAContext &context, int position)
 {
 	const auto &lens = context.configuration.lens;
 
-	position_ = std::clamp(position, lens.min, lens.max);
-	context.activeState.lens.position = position_;
+	position_ = std::clamp(position, 0, range_);
+	context.activeState.lens.position = std::clamp(dac(position_), lens.min, lens.max);
 	context.activeState.lens.valid = true;
 }
 
-/* Lens code of the contrast maximum, parabola through the best three */
-int32_t Af::peak(const std::vector<Sample> &samples) const
+/* Logical position of the maximum, parabola through the best three */
+int Af::peak(const std::vector<Sample> &samples)
 {
-	auto best = std::max_element(samples.begin(), samples.end(),
-				     [](const Sample &a, const Sample &b) {
-					     return a.contrast < b.contrast;
-				     });
-	if (best == samples.begin() || best + 1 == samples.end())
+	std::vector<Sample> s = samples;
+	std::sort(s.begin(), s.end(), [](const Sample &a, const Sample &b) {
+		return a.position < b.position;
+	});
+	auto best = std::max_element(s.begin(), s.end(), [](const Sample &a, const Sample &b) {
+		return a.fv < b.fv;
+	});
+	if (best == s.begin() || best + 1 == s.end())
 		return best->position;
 
 	const Sample &a = *(best - 1), &b = *best, &c = *(best + 1);
-	const double denom = (a.contrast - 2 * b.contrast + c.contrast);
-	if (denom >= 0.0)
+	/* Unequal spacing: fit through the three points */
+	const double x0 = a.position, x1 = b.position, x2 = c.position;
+	const double d0 = (a.fv - b.fv) / (x0 - x1), d1 = (c.fv - b.fv) / (x2 - x1);
+	const double curv = (d1 - d0) / (x2 - x0);
+	if (curv >= 0.0)
 		return b.position;
-
-	const double offset = 0.5 * (a.contrast - c.contrast) / denom;
-	const double h = 0.5 * (c.position - a.position);
-	return b.position + std::lround(std::clamp(offset, -1.0, 1.0) * h);
+	const double vertex = 0.5 * (x0 + x1) - d0 / (2.0 * curv);
+	return std::lround(std::clamp(vertex, x0, x2));
 }
 
-float Af::dioptres(int32_t position) const
+void Af::startSearch(IPAContext &context)
 {
-	if (macro_ == infinity_)
-		return 0.0f;
-	const float f = static_cast<float>(position - infinity_) / (macro_ - infinity_);
-	return std::clamp(f, 0.0f, 1.0f) * macroDioptres_;
+	samples_.clear();
+	origin_ = std::clamp(position_, searchMin_, searchMax_);
+	direction_ = origin_ < centre_ ? 1 : -1;
+	reversed_ = false;
+	phase_ = Phase::Coarse;
+	state_ = controls::AfStateScanning;
+	changed_ = 0;
+	moveTo(context, origin_);
+}
+
+void Af::startFine(IPAContext &context)
+{
+	const int centre = peak(samples_);
+	const int span = coarseStep(centre);
+
+	samples_.clear();
+	phase_ = Phase::Fine;
+	fineEnd_ = std::min(centre + span + fineOver_ * fineStep_, searchMax_);
+	moveTo(context, std::max(centre - span, searchMin_));
 }
 
 void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
@@ -198,71 +247,93 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		return;
 
 	double luma;
-	const double contrast = measure(stats, &luma);
+	const double fv = measure(stats, &luma);
 
 	switch (phase_) {
 	case Phase::Coarse: {
-		samples_.push_back({ position_, contrast });
+		samples_.push_back({ position_, fv });
 		const double best = std::max_element(samples_.begin(), samples_.end(),
 						     [](const Sample &a, const Sample &b) {
-							     return a.contrast < b.contrast;
-						     })->contrast;
+							     return a.fv < b.fv;
+						     })->fv;
 		const size_t n = samples_.size();
-		/* Past the peak: two falling samples well below the best */
-		const bool falling = n >= 3 &&
-				     samples_[n - 1].contrast < samples_[n - 2].contrast &&
-				     samples_[n - 2].contrast < samples_[n - 3].contrast &&
-				     contrast < 0.8 * best;
-		if (position_ == macro_ || falling) {
-			const int32_t centre = peak(samples_);
-			const int32_t span = std::abs(step_);
-			const int32_t fine = std::max<int32_t>(1, 2 * span / static_cast<int32_t>(std::max(fineSteps_, 2u)));
-			samples_.clear();
-			step_ = macro_ > infinity_ ? fine : -fine;
-			phase_ = Phase::Fine;
-			moveTo(context, centre - (macro_ > infinity_ ? span : -span));
+		auto below = [&](unsigned int k, double ratio) {
+			if (n < k + 1)
+				return false;
+			for (unsigned int i = 1; i <= k; i++)
+				if (samples_[n - i].fv >= ratio * best)
+					return false;
+			return true;
+		};
+
+		/* Falling right away: search the other way from the origin */
+		if (n == 2 && !reversed_ && fv < fallRatio_ * samples_[0].fv) {
+			reversed_ = true;
+			direction_ = -direction_;
+			moveTo(context, origin_ + direction_ * coarseStep(origin_));
+			break;
+		}
+
+		const int next = position_ + direction_ * coarseStep(position_);
+		const bool atEnd = next < searchMin_ || next > searchMax_;
+		if (below(2, stop2_) || below(3, stop3_)) {
+			startFine(context);
+		} else if (atEnd && !reversed_ && n == 1) {
+			reversed_ = true;
+			direction_ = -direction_;
+			moveTo(context, origin_ + direction_ * coarseStep(origin_));
+		} else if (atEnd) {
+			startFine(context);
 		} else {
-			int32_t next = position_ + step_;
-			if ((step_ > 0 && next > macro_) || (step_ < 0 && next < macro_))
-				next = macro_;
 			moveTo(context, next);
 		}
 		break;
 	}
 
-	case Phase::Fine:
-		samples_.push_back({ position_, contrast });
-		if (samples_.size() > fineSteps_) {
+	case Phase::Fine: {
+		samples_.push_back({ position_, fv });
+		const double best = std::max_element(samples_.begin(), samples_.end(),
+						     [](const Sample &a, const Sample &b) {
+							     return a.fv < b.fv;
+						     })->fv;
+		const size_t n = samples_.size();
+		const bool dropped = n >= 3 &&
+				     samples_[n - 1].fv < (1.0 - fineDrop_) * best &&
+				     samples_[n - 2].fv < (1.0 - fineDrop_) * best &&
+				     samples_[n - 3].fv >= samples_[n - 2].fv;
+		if (dropped || position_ + fineStep_ > fineEnd_) {
 			moveTo(context, peak(samples_));
 			phase_ = Phase::Focused;
-			focusedContrast_ = 0.0;
+			focusedFv_ = 0.0;
 			state_ = controls::AfStateFocused;
 		} else {
-			moveTo(context, position_ + step_);
+			moveTo(context, position_ + fineStep_);
 		}
 		break;
+	}
 
 	case Phase::Focused:
 		/* The first measurement at the final position is the reference */
-		if (focusedContrast_ == 0.0) {
-			focusedContrast_ = contrast;
+		if (focusedFv_ == 0.0) {
+			focusedFv_ = fv;
 			focusedLuma_ = luma;
-			LOG(IPASoftAf, Debug) << "Focused at " << position_
-					      << ", contrast " << contrast << ", level " << luma;
+			LOG(IPASoftAf, Debug) << "Focused at " << position_ << " (DAC "
+					      << dac(position_) << "), FV " << fv
+					      << ", level " << luma;
 			break;
 		}
 		if (mode_ != controls::AfModeContinuous)
 			break;
-		if (contrast < rescanContrast_ * focusedContrast_ ||
-		    std::abs(luma - focusedLuma_) > rescanLuma_ * std::max(focusedLuma_, 1.0))
+		if (std::abs(fv - focusedFv_) > sceneChange_ * focusedFv_ ||
+		    std::abs(luma - focusedLuma_) > lumaChange_ * std::max(focusedLuma_, 1.0))
 			changed_++;
 		else
 			changed_ = 0;
-		if (changed_ >= rescanFrames_) {
-			LOG(IPASoftAf, Debug) << "Scene changed: contrast " << contrast << " (focused "
-					      << focusedContrast_ << "), level " << luma << " (focused "
+		if (changed_ >= sceneFrames_) {
+			LOG(IPASoftAf, Debug) << "Scene changed: FV " << fv << " (focused "
+					      << focusedFv_ << "), level " << luma << " (focused "
 					      << focusedLuma_ << ")";
-			startScan(context);
+			startSearch(context);
 		}
 		break;
 
