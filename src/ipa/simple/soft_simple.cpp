@@ -318,9 +318,17 @@ void IPASoftSimple::processStats(const uint32_t frame,
 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
 	frameContext.sensor.gain = camHelper_ ? camHelper_->gain(again) : again;
 
+	/*
+	 * Statistics are gathered every kStatPerNumFrames frames
+	 * (SwStatsCpu); the shared flag stays set, so decide by frame number.
+	 */
+	static constexpr uint32_t kStatPerNumFrames = 4;
+	SwIspStats stats = *stats_;
+	stats.valid = stats_->valid && !(frame % kStatPerNumFrames);
+
 	ControlList metadata(controls::controls);
 	for (const auto &algo : algorithms())
-		algo->process(context_, frame, frameContext, stats_, metadata);
+		algo->process(context_, frame, frameContext, &stats, metadata);
 	metadataReady.emit(frame, metadata);
 
 	/* Sanity check */
