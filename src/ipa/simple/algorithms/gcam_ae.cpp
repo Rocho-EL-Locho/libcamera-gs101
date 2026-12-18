@@ -343,6 +343,7 @@ void GcamAe::process(IPAContext &context,
 	/* Without the service the fallback controls the exposure. */
 	auto fallback = [&]() {
 		context.activeState.gcamAe.shortTet = 0.0;
+		context.activeState.gcamAe.statsTet = 0.0;
 		context.activeState.gcamAe.hdrRatio = 1.0;
 		context.activeState.agc.dgain = 1.0;
 		fallback_.process(context, frame, frameContext, stats, metadata);
@@ -382,6 +383,7 @@ void GcamAe::process(IPAContext &context,
 	 * by (target / current)^kp, not at all within the tolerance.
 	 */
 	auto &ae = context.activeState.gcamAe;
+	ae.statsTet = request.exposure_time_ms * request.gain_applied_so_far;
 	const double current = ae.shortTet > 0.0
 				       ? ae.shortTet
 				       : request.exposure_time_ms * request.gain_applied_so_far;

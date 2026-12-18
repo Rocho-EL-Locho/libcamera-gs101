@@ -71,6 +71,7 @@ private:
 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
 	void updateLensShading(const DebayerParams &params);
 	void updateLook(const DebayerParams &params);
+	void updateLtm(const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -135,6 +136,13 @@ private:
 	std::unique_ptr<eGLImage> clutImage_;
 	uint32_t toneCurveSequence_ = 0;
 	uint32_t clutSequence_ = 0;
+
+	/* Local tone mapping grid (texture unit 5, float), if supported */
+	GLint ltmUniformDataIn_;
+	GLint ltmEnableUniform_;
+	std::unique_ptr<eGLImage> ltmImage_;
+	uint32_t ltmSequence_ = 0;
+	bool ltmSupported_ = false;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

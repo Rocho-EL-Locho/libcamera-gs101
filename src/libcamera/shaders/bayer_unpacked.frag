@@ -38,6 +38,8 @@ uniform float           tone_enable;
 uniform sampler2D       tex_clut;
 uniform float           clut_lsb;
 uniform float           clut_strength;
+uniform sampler2D       tex_ltm;
+uniform float           ltm_enable;
 
 float apply_contrast(float value)
 {
@@ -77,6 +79,29 @@ vec3 apply_clut(vec3 rgb)
     return vec3(y + 1.402 * uv.y,
                 y - 0.344136 * uv.x - 0.714136 * uv.y,
                 y + 1.772 * uv.x);
+}
+
+/*
+ * Local tone mapping: bilateral grid of (A, B) over the frame (LTM_W x LTM_H)
+ * and the guide g(Y) = ln(1 + 64 Y) / ln 65 (LTM_D depth bins); the depth
+ * slices lie side by side in the texture. Y' = A Y + B scales the colour.
+ */
+#define LTM_W 16.0
+#define LTM_H 12.0
+#define LTM_D 8.0
+
+vec3 apply_ltm(vec3 rgb, vec2 pos)
+{
+    float y = dot(rgb, vec3(0.298828, 0.586914, 0.114258));
+    float g = log(1.0 + 64.0 * clamp(y, 0.0, 1.0)) / log(65.0);
+    float z = clamp(g * LTM_D - 0.5, 0.0, LTM_D - 1.0);
+    float z0 = min(floor(z), LTM_D - 2.0);
+    vec2 cell = clamp(pos * vec2(LTM_W, LTM_H) - 0.5, vec2(0.0), vec2(LTM_W - 1.0, LTM_H - 1.0));
+    vec2 tc = vec2((z0 * LTM_W + cell.x + 0.5) / (LTM_W * LTM_D), (cell.y + 0.5) / LTM_H);
+    vec2 ab0 = texture2D(tex_ltm, tc).rg;
+    vec2 ab1 = texture2D(tex_ltm, tc + vec2(1.0 / LTM_D, 0.0)).rg;
+    vec2 ab = mix(ab0, ab1, z - z0);
+    return rgb * ((ab.x * y + ab.y) / (y + 1e-6));
 }
 
 void main(void) {
@@ -186,6 +211,10 @@ void main(void) {
 
     /* Colour Correction Matrix */
     rgb = ccm * rgb;
+
+    /* Local tone mapping in the linear colour after the CCM */
+    if (ltm_enable > 0.5)
+        rgb = apply_ltm(max(rgb, vec3(0.0)), lscPos);
 
     /*
      * Contrast
