@@ -206,6 +206,12 @@ void Lsc::prepare(IPAContext &context,
 		sequence_ = 1;
 	params->lscSequence = sequence_;
 
+	/* The exposure statistics are taken before the correction. */
+	context.activeState.lsc.grid = Size(DebayerParams::kLscGridWidth,
+					    DebayerParams::kLscGridHeight);
+	context.activeState.lsc.gains.assign(params->lscGains.begin(),
+					     params->lscGains.end());
+
 	LOG(IPASoftLsc, Debug)
 		<< "Grid for " << ct << " K (tables " << lo.ct << "/" << hi.ct
 		<< "), strength " << strength << " at gain " << gain;

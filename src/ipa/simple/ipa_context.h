@@ -9,6 +9,7 @@
 
 #include <array>
 #include <optional>
+#include <vector>
 #include <stdint.h>
 
 #include <libcamera/controls.h>
@@ -51,6 +52,20 @@ struct IPAActiveState {
 		int32_t vblank;
 		bool valid;
 	} agc;
+
+	/* Results of the gcam AE: total exposure times (ms x gain) */
+	struct {
+		double shortTet;
+		double longTet;
+		/* Long over short TET: digital gain of the tone mapping */
+		double hdrRatio;
+	} gcamAe;
+
+	/* Current lens shading grid over the sensor output frame */
+	struct {
+		Size grid;
+		std::vector<RGB<float>> gains;
+	} lsc;
 
 	struct {
 		uint8_t level;
