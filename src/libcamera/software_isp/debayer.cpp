@@ -11,6 +11,12 @@
 
 #include "debayer.h"
 
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+
 namespace libcamera {
 
 /**
@@ -63,6 +69,42 @@ Debayer::Debayer(const CameraManager &cm, bool quadBayer)
 
 Debayer::~Debayer()
 {
+}
+
+/**
+ * \brief Run the calling thread on the high capacity CPUs
+ *
+ * The Pixel 6 camera HAL runs in the scheduler group of the camera with
+ * prefer_high_cap set for every streaming power hint (powerhint.json,
+ * CAMERA_STREAMING_*). On a mainline kernel with EAS the closest equivalent is
+ * a minimum utilisation clamp above the capacity of the middle CPUs (498 of
+ * 1024 on gs101): the debayering and the statistics then stay on the big CPUs
+ * instead of taking 5 to 9 times longer on the little ones (local).
+ */
+void Debayer::preferHighCapacity()
+{
+#ifdef SYS_sched_setattr
+	struct {
+		uint32_t size;
+		uint32_t sched_policy;
+		uint64_t sched_flags;
+		int32_t sched_nice;
+		uint32_t sched_priority;
+		uint64_t sched_runtime;
+		uint64_t sched_deadline;
+		uint64_t sched_period;
+		uint32_t sched_util_min;
+		uint32_t sched_util_max;
+	} attr = {};
+
+	/* SCHED_FLAG_KEEP_POLICY | SCHED_FLAG_KEEP_PARAMS | SCHED_FLAG_UTIL_CLAMP_MIN */
+	attr.size = sizeof(attr);
+	attr.sched_flags = 0x08 | 0x10 | 0x20;
+	attr.sched_util_min = 512;
+
+	if (syscall(SYS_sched_setattr, 0, &attr, 0))
+		LOG(Debayer, Debug) << "No utilisation clamp: " << strerror(errno);
+#endif
 }
 
 /**

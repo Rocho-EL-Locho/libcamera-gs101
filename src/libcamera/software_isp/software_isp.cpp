@@ -391,6 +391,7 @@ int SoftwareIsp::start()
 		return ret;
 
 	ispWorkerThread_.start();
+	debayer_->invokeMethod(&Debayer::preferHighCapacity, ConnectionTypeBlocking);
 
 	return debayer_->invokeMethod(&Debayer::start,
 				      ConnectionTypeBlocking);
