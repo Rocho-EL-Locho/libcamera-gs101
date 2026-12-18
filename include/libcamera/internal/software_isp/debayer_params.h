@@ -84,6 +84,19 @@ struct DebayerParams {
 	float denoiseSlope = 0.0f;
 	float denoiseOffset = 0.0f;
 	float denoiseRbScale = 1.0f;
+
+	/*
+	 * Chroma noise reduction at half resolution after the raw one: the
+	 * noise variance per normalised level is chromaSlope * v +
+	 * chromaOffset (without any strength). Neighbours count while their
+	 * luminance and chroma lie within chromaGuide and chromaRange sigmas.
+	 * chromaStrength blends the blurred chroma in, 0 turns it off.
+	 */
+	float chromaSlope = 0.0f;
+	float chromaOffset = 0.0f;
+	float chromaGuide = 2.0f;
+	float chromaRange = 3.0f;
+	float chromaStrength = 0.0f;
 };
 
 } /* namespace libcamera */

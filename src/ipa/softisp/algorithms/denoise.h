@@ -26,7 +26,10 @@ public:
 		     DebayerParams *params) override;
 
 private:
-	double strength(double gain) const;
+	static int parseTable(const ValueNode &tuningData, std::vector<double> &gains,
+			      std::vector<double> &values);
+	static double interpolate(const std::vector<double> &gains,
+				  const std::vector<double> &values, double gain);
 
 	/* sigma^2 = shot * gain * v + read * gain^2 + floor */
 	double shot_;
@@ -36,6 +39,11 @@ private:
 	std::vector<double> gains_;
 	std::vector<double> strengths_;
 	double rbFactor_;
+
+	std::vector<double> chromaGains_;
+	std::vector<double> chromaStrengths_;
+	double chromaGuide_;
+	double chromaRange_;
 };
 
 } /* namespace ipa::softisp::algorithms */
