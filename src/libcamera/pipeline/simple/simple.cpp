@@ -577,6 +577,8 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
 	 */
 	if (sensor_->controls().count(V4L2_CID_VBLANK))
 		params[V4L2_CID_VBLANK] = { delays.vblankDelay, true };
+	if (sensor_->controls().count(V4L2_CID_DIGITAL_GAIN))
+		params[V4L2_CID_DIGITAL_GAIN] = { delays.gainDelay, false };
 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
 
 	LOG(SimplePipeline, Debug)
