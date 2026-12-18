@@ -628,6 +628,19 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx355", CameraSensorHelperImx355)
 
+class CameraSensorHelperImx386 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperImx386()
+	{
+		/* Pixel 6 ultra wide (Google's camera HAL): 64 at 10 bits. */
+		blackLevel_ = 4096;
+		/* Analogue gain = 512 / (512 - code), as in Google's HAL. */
+		gain_ = AnalogueGainLinear{ 0, 512, -1, 512 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("imx386", CameraSensorHelperImx386)
+
 class CameraSensorHelperImx415 : public CameraSensorHelper
 {
 public:
