@@ -641,6 +641,19 @@ public:
 };
 REGISTER_CAMERA_SENSOR_HELPER("imx386", CameraSensorHelperImx386)
 
+class CameraSensorHelperS5kgn1 : public CameraSensorHelper
+{
+public:
+	CameraSensorHelperS5kgn1()
+	{
+		/* Pixel 6 main camera (Google's camera HAL): 64 at 10 bits. */
+		blackLevel_ = 4096;
+		/* Analogue gain = code / 32, as in Google's HAL. */
+		gain_ = AnalogueGainLinear{ 1, 0, 0, 32 };
+	}
+};
+REGISTER_CAMERA_SENSOR_HELPER("s5kgn1", CameraSensorHelperS5kgn1)
+
 class CameraSensorHelperImx415 : public CameraSensorHelper
 {
 public:
