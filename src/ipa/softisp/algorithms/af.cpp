@@ -49,8 +49,8 @@ namespace ipa::softisp::algorithms {
 LOG_DEFINE_CATEGORY(IPASoftAf)
 
 /* Centre window of the 16x12 focus grid: the middle third of the image */
-static constexpr unsigned int kWinX0 = 5, kWinX1 = 11;
-static constexpr unsigned int kWinY0 = 4, kWinY1 = 8;
+static constexpr unsigned int kWinX0 = SwIspStats::kAfWindowX0, kWinX1 = SwIspStats::kAfWindowX1;
+static constexpr unsigned int kWinY0 = SwIspStats::kAfWindowY0, kWinY1 = SwIspStats::kAfWindowY1;
 
 int Af::init(IPAContext &context, const ValueNode &tuningData)
 {

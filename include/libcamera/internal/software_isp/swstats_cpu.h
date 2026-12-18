@@ -144,6 +144,9 @@ private:
 	/* Contrast grid column per 4-pixel group, row offset per line */
 	std::vector<uint16_t> afZoneX_;
 	unsigned int afRow_ = 0;
+	bool afActive_ = false;
+	unsigned int afGroupBegin_ = 0;
+	unsigned int afGroupEnd_ = 0;
 
 	std::vector<SwIspStats> stats_;
 	SharedMemObject<SwIspStats> sharedStats_;

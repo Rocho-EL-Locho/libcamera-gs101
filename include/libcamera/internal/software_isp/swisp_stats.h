@@ -98,6 +98,14 @@ struct SwIspStats {
 	static constexpr unsigned int kAfGridHeight = 12;
 	static constexpr unsigned int kAfZones = kAfGridWidth * kAfGridHeight;
 	/**
+	 * \brief Zones of the focus window (the middle third of the image, the
+	 * window of the Af algorithm); only these zones are filled
+	 */
+	static constexpr unsigned int kAfWindowX0 = 5;
+	static constexpr unsigned int kAfWindowX1 = 11;
+	static constexpr unsigned int kAfWindowY0 = 4;
+	static constexpr unsigned int kAfWindowY1 = 8;
+	/**
 	 * \brief Focus value per zone: energy of the gAF band-pass filters on
 	 * the 2x2 block luminance (sum of four 8-bit values) of the sampled
 	 * line pairs, and the number of blocks. Valid with aeValid.
