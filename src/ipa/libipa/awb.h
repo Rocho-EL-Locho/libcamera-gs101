@@ -107,6 +107,7 @@ private:
 	const ModeConfig *currentMode_ = nullptr;
 	std::unique_ptr<AwbImplementation> impl_;
 	bool bayes_ = false;
+	unsigned int initialColourTemperature_ = 5000;
 };
 
 template<typename Q>

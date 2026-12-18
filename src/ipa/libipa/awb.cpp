@@ -229,6 +229,14 @@ int AwbAlgorithmBase::init(const ValueNode &tuningData)
 	if (ret)
 		return ret;
 
+	/*
+	 * Colour temperature of the first frames. Starting on the grey curve
+	 * of the sensor near the usual illuminant keeps them from turning
+	 * green (Pixel 6, local).
+	 */
+	initialColourTemperature_ =
+		tuningData["initialColourTemperature"].get<unsigned int>(kDefaultColourTemperature);
+
 	controls_[&controls::ColourTemperature] =
 		ControlInfo(kMinColourTemperature, kMaxColourTemperature,
 			    kDefaultColourTemperature);
@@ -245,7 +253,7 @@ int AwbAlgorithmBase::init(const ValueNode &tuningData)
 int AwbAlgorithmBase::configure(awb::ActiveState &state)
 {
 	state.manual.gains = RGB<double>{ 1.0 };
-	auto gains = impl_->gainsFromColourTemperature(kDefaultColourTemperature);
+	auto gains = impl_->gainsFromColourTemperature(initialColourTemperature_);
 	if (gains)
 		state.automatic.gains = *gains;
 	else
@@ -253,7 +261,7 @@ int AwbAlgorithmBase::configure(awb::ActiveState &state)
 
 	state.autoEnabled = true;
 	state.manual.colourTemperature = kDefaultColourTemperature;
-	state.automatic.colourTemperature = kDefaultColourTemperature;
+	state.automatic.colourTemperature = initialColourTemperature_;
 
 	return 0;
 }
