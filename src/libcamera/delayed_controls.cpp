@@ -204,6 +204,15 @@ ControlList DelayedControls::get(uint32_t sequence)
 {
 	unsigned int index = std::max<int>(0, sequence - maxDelay_);
 
+	/*
+	 * Without frame start events applyControls() never runs, and the queue
+	 * is only filled by push(). A caller lagging behind the frames reads
+	 * slots that have not been queued yet (no value at all after reset(),
+	 * stale ones after the ring wrapped): the last queued values are the
+	 * ones applied last.
+	 */
+	index = std::min(index, queueCount_ - 1);
+
 	ControlList out(device_->controls());
 	for (const auto &ctrl : values_) {
 		const ControlId *id = ctrl.first;
