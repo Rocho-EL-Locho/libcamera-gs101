@@ -10,6 +10,7 @@
 
 #include <libcamera/base/utils.h>
 
+#include "agc.h"
 #include "algorithm.h"
 #include "gcam_ae_protokoll.h"
 
@@ -58,6 +59,9 @@ private:
 	int fd_ = -1;
 	utils::time_point nextConnect_;
 	std::vector<uint8_t> payload_;
+
+	/* Exposure control while the service does not answer */
+	Agc fallback_;
 };
 
 } /* namespace ipa::soft::algorithms */

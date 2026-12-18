@@ -54,15 +54,18 @@ namespace ipa::soft::algorithms {
  *       maxHdrRatio: 4.0
  *       maxDigitalGain: 4.0     # of the sensor, beyond the analogue gain
  *       timeout: 50             # ms
+ *       fallback:               # Agc tuning, used without the service
+ *         highlightQuantile: 0.02
  *
- * Without an answer from the service the exposure stays as it is.
+ * While the service does not answer, the Agc algorithm with the fallback
+ * tuning controls the exposure.
  */
 GcamAe::~GcamAe()
 {
 	disconnectService();
 }
 
-int GcamAe::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
+int GcamAe::init(IPAContext &context, const ValueNode &tuningData)
 {
 	socketPath_ = tuningData["socket"].get<std::string>("/run/gcam-ae.sock");
 	sensorId_ = tuningData["sensorId"].get<int>(1);
@@ -85,18 +88,16 @@ int GcamAe::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningDa
 
 	payload_.resize(GCAM_AE_MAX_ZONEN * 48);
 
-	return 0;
+	return fallback_.init(context, tuningData["fallback"]);
 }
 
-int GcamAe::configure(IPAContext &context,
-		      [[maybe_unused]] const IPAConfigInfo &configInfo)
+int GcamAe::configure(IPAContext &context, const IPAConfigInfo &configInfo)
 {
 	context.activeState.gcamAe = {};
 	context.activeState.gcamAe.hdrRatio = 1.0;
-	context.activeState.agc.vblank =
-		context.configuration.agc.vblankDefault.value_or(0);
+	context.activeState.agc.dgain = 1.0;
 
-	return 0;
+	return fallback_.configure(context, configInfo);
 }
 
 bool GcamAe::connectService()
@@ -306,7 +307,7 @@ void GcamAe::applyExposure(IPAContext &context, IPAFrameContext &frameContext,
 }
 
 void GcamAe::process(IPAContext &context,
-		     [[maybe_unused]] const uint32_t frame,
+		     const uint32_t frame,
 		     IPAFrameContext &frameContext,
 		     const SwIspStats *stats,
 		     ControlList &metadata)
@@ -339,6 +340,19 @@ void GcamAe::process(IPAContext &context,
 		frameContext.sensor.vblank = context.activeState.agc.vblank;
 	};
 
+	/* Without the service the fallback controls the exposure. */
+	auto fallback = [&]() {
+		context.activeState.gcamAe.shortTet = 0.0;
+		context.activeState.gcamAe.hdrRatio = 1.0;
+		context.activeState.agc.dgain = 1.0;
+		fallback_.process(context, frame, frameContext, stats, metadata);
+	};
+
+	if (!connectService()) {
+		fallback();
+		return;
+	}
+
 	if (!stats->valid || !stats->aeValid) {
 		hold();
 		return;
@@ -353,10 +367,12 @@ void GcamAe::process(IPAContext &context,
 	const size_t size = fillStats(context, stats);
 
 	gcam_ae_antwort answer;
-	if (!ask(request, payload_.data(), size, answer) || answer.rc_process ||
-	    answer.final_short_tet <= 0.0f) {
-		if (fd_ >= 0)
-			LOG(IPASoftGcamAe, Warning) << "gcam AE failed: " << answer.rc_process;
+	if (!ask(request, payload_.data(), size, answer)) {
+		fallback();
+		return;
+	}
+	if (answer.rc_process || answer.final_short_tet <= 0.0f) {
+		LOG(IPASoftGcamAe, Warning) << "gcam AE failed: " << answer.rc_process;
 		hold();
 		return;
 	}
