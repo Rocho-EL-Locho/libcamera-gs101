@@ -78,6 +78,7 @@ private:
 	void updateExposure(double exposureMSV);
 
 	DebayerParams *params_;
+	std::unique_ptr<SwIspStats> statsCopy_ = std::make_unique<SwIspStats>();
 	SwIspStats *stats_;
 
 	/* Local parameter storage */
@@ -346,12 +347,19 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	 * (SwStatsCpu); the shared flag stays set, so decide by frame number.
 	 */
 	static constexpr uint32_t kStatPerNumFrames = 4;
-	SwIspStats stats = *stats_;
-	stats.valid = stats_->valid && !(frame % kStatPerNumFrames);
+	/*
+	 * Snapshot of the shared statistics. It is large (exposure grid and
+	 * downscaled image), so it lives in the IPA object rather than on the
+	 * thread stack, and is only copied for frames with statistics.
+	 */
+	const bool statsFrame = stats_->valid && !(frame % kStatPerNumFrames);
+	if (statsFrame)
+		*statsCopy_ = *stats_;
+	statsCopy_->valid = statsFrame;
 
 	ControlList metadata(controls::controls);
 	for (const auto &algo : algorithms())
-		algo->process(context_, frame, frameContext, &stats, metadata);
+		algo->process(context_, frame, frameContext, statsCopy_.get(), metadata);
 	metadataReady.emit(frame, metadata);
 
 	ControlList ctrls(context_.sensorControls);

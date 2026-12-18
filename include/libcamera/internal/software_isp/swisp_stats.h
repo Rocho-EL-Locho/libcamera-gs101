@@ -56,6 +56,45 @@ struct SwIspStats {
 	 * \brief A histogram of luminance values of all the sampled pixels
 	 */
 	Histogram yHistogram;
+
+	/**
+	 * \brief Size of the exposure statistics grid
+	 */
+	static constexpr unsigned int kAeGridWidth = 64;
+	static constexpr unsigned int kAeGridHeight = 48;
+	static constexpr unsigned int kAeZones = kAeGridWidth * kAeGridHeight;
+	/**
+	 * \brief Values at or above this level (8 bit) count as saturated
+	 */
+	static constexpr unsigned int kAeSaturatedLevel = 250;
+	/**
+	 * \brief Exposure statistics per zone and Bayer channel (R, Gr, Gb, B)
+	 *
+	 * Sums and counts of the sampled pixels below kAeSaturatedLevel and of
+	 * the saturated ones, in 8 bit with the black level, like the AE
+	 * statistics of a hardware ISP. Only gathered for some input formats,
+	 * see aeValid.
+	 */
+	std::array<std::array<uint32_t, kAeZones>, 4> aeSum;
+	std::array<std::array<uint16_t, kAeZones>, 4> aeCount;
+	std::array<std::array<uint32_t, kAeZones>, 4> aeSatSum;
+	std::array<std::array<uint16_t, kAeZones>, 4> aeSatCount;
+	/**
+	 * \brief Size of the downscaled image
+	 */
+	static constexpr unsigned int kThumbWidth = 256;
+	static constexpr unsigned int kThumbHeight = 192;
+	/**
+	 * \brief Downscaled image: sums of R, (Gr + Gb) / 2 and B of the
+	 * sampled pixels per thumbnail pixel (8 bit, with the black level), and
+	 * their counts
+	 */
+	std::array<std::array<uint16_t, kThumbWidth * kThumbHeight>, 3> thumbSum;
+	std::array<uint8_t, kThumbWidth * kThumbHeight> thumbCount;
+	/**
+	 * \brief True if the exposure grid and the downscaled image are valid
+	 */
+	bool aeValid;
 };
 
 } /* namespace libcamera */

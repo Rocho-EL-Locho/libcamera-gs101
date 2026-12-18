@@ -306,6 +306,8 @@ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
 		g = src0[x + 1];
 		g2 = src1[x];
 		r = src1[x + 1];
+		if (aeGrid_)
+			accumulateAe(stats, x / 5, r, g2, g, b);
 		g = (g + g2) / 2;
 		/* Data is already 8 bits, divide by 1 */
 		SWSTATS_ACCUMULATE_LINE_STATS(1)
@@ -332,6 +334,8 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
 		b = src0[x + 1];
 		r = src1[x];
 		g2 = src1[x + 1];
+		if (aeGrid_)
+			accumulateAe(stats, x / 5, r, g2, g, b);
 		g = (g + g2) / 2;
 		/* Data is already 8 bits, divide by 1 */
 		SWSTATS_ACCUMULATE_LINE_STATS(1)
@@ -438,6 +442,17 @@ void SwStatsCpu::startFrame(uint32_t frame)
 		s.sum_ = RGB<uint64_t>({ 0, 0, 0 });
 		s.numPixels_ = 0;
 		s.yHistogram.fill(0);
+		if (aeGrid_) {
+			for (unsigned int c = 0; c < 4; c++) {
+				s.aeSum[c].fill(0);
+				s.aeCount[c].fill(0);
+				s.aeSatSum[c].fill(0);
+				s.aeSatCount[c].fill(0);
+			}
+			for (auto &plane : s.thumbSum)
+				plane.fill(0);
+			s.thumbCount.fill(0);
+		}
 	}
 }
 
@@ -461,6 +476,33 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 			sharedStats_->numPixels_ += s.numPixels_;
 			for (unsigned int j = 0; j < SwIspStats::kYHistogramSize; j++)
 				sharedStats_->yHistogram[j] += s.yHistogram[j];
+		}
+
+		sharedStats_->aeValid = aeGrid_;
+		if (aeGrid_) {
+			const SwIspStats &first = stats_[0];
+			sharedStats_->aeSum = first.aeSum;
+			sharedStats_->aeCount = first.aeCount;
+			sharedStats_->aeSatSum = first.aeSatSum;
+			sharedStats_->aeSatCount = first.aeSatCount;
+			sharedStats_->thumbSum = first.thumbSum;
+			sharedStats_->thumbCount = first.thumbCount;
+			for (size_t i = 1; i < stats_.size(); i++) {
+				const SwIspStats &s = stats_[i];
+				for (unsigned int c = 0; c < 4; c++) {
+					for (unsigned int z = 0; z < SwIspStats::kAeZones; z++) {
+						sharedStats_->aeSum[c][z] += s.aeSum[c][z];
+						sharedStats_->aeCount[c][z] += s.aeCount[c][z];
+						sharedStats_->aeSatSum[c][z] += s.aeSatSum[c][z];
+						sharedStats_->aeSatCount[c][z] += s.aeSatCount[c][z];
+					}
+				}
+				for (unsigned int t = 0; t < s.thumbCount.size(); t++) {
+					for (unsigned int c = 0; c < 3; c++)
+						sharedStats_->thumbSum[c][t] += s.thumbSum[c][t];
+					sharedStats_->thumbCount[t] += s.thumbCount[t];
+				}
+			}
 		}
 
 		sharedStats_->sum_ >>= sumShift_;
@@ -573,6 +615,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 
 		/* Skip every 3th and 4th line, sample every other 2x2 block */
 		ySkipMask_ = 0x02;
+		aeGrid_ = bitDepth == 10;
 		xShift_ = 0;
 		sumShift_ = 0;
 		processFrame_ = &SwStatsCpu::processBayerFrame2;
@@ -638,6 +681,70 @@ void SwStatsCpu::setWindow(const Rectangle &window)
 	window_.width = (window_.width > xShift_ ? window_.width - xShift_ : 0);
 	window_.width &= ~(patternSize_.width - 1);
 	window_.height &= ~(patternSize_.height - 1);
+
+	setupAeGrid();
+}
+
+/*
+ * The exposure grid and the downscaled image take the sampled 2x2 blocks of
+ * the packed 10 bit formats: every other block of a line (4 pixels apart),
+ * every other line pair. The tables give the zone and thumbnail column of each
+ * block, setAeRow() the row offsets of a line.
+ */
+void SwStatsCpu::setupAeGrid()
+{
+	aeZoneX_.clear();
+	thumbX_.clear();
+	if (!aeGrid_ || !window_.width || !window_.height)
+		return;
+
+	const unsigned int blocks = window_.width / 4;
+	aeZoneX_.resize(blocks);
+	thumbX_.resize(blocks);
+	for (unsigned int i = 0; i < blocks; i++) {
+		aeZoneX_[i] = std::min(4 * i * SwIspStats::kAeGridWidth / window_.width,
+				       SwIspStats::kAeGridWidth - 1);
+		thumbX_[i] = std::min(4 * i * SwIspStats::kThumbWidth / window_.width,
+				      SwIspStats::kThumbWidth - 1);
+	}
+}
+
+void SwStatsCpu::setAeRow(unsigned int y)
+{
+	if (!aeGrid_ || !window_.height)
+		return;
+
+	aeZoneRow_ = std::min(y * SwIspStats::kAeGridHeight / window_.height,
+			      SwIspStats::kAeGridHeight - 1) *
+		     SwIspStats::kAeGridWidth;
+	thumbRow_ = std::min(y * SwIspStats::kThumbHeight / window_.height,
+			     SwIspStats::kThumbHeight - 1) *
+		    SwIspStats::kThumbWidth;
+}
+
+void SwStatsCpu::accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
+			      unsigned int gr, unsigned int gb, unsigned int b)
+{
+	if (block >= aeZoneX_.size())
+		return;
+
+	const unsigned int zone = aeZoneRow_ + aeZoneX_[block];
+	const unsigned int values[4] = { r, gr, gb, b };
+	for (unsigned int c = 0; c < 4; c++) {
+		if (values[c] >= SwIspStats::kAeSaturatedLevel) {
+			stats.aeSatSum[c][zone] += values[c];
+			stats.aeSatCount[c][zone]++;
+		} else {
+			stats.aeSum[c][zone] += values[c];
+			stats.aeCount[c][zone]++;
+		}
+	}
+
+	const unsigned int t = thumbRow_ + thumbX_[block];
+	stats.thumbSum[0][t] += r;
+	stats.thumbSum[1][t] += (gr + gb) / 2;
+	stats.thumbSum[2][t] += b;
+	stats.thumbCount[t]++;
 }
 
 void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
@@ -657,6 +764,7 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 		/* linePointers[0] is not used by any stats0_ functions */
 		linePointers[1] = src;
 		linePointers[2] = src + stride_;
+		setAeRow(y);
 		(this->*stats0_)(linePointers, stats_[0]);
 		src += stride_ * 2;
 	}
