@@ -51,9 +51,17 @@ namespace ipa::softisp::algorithms {
  *         value: [ 0.4, 0.4 ]
  *         scale: 0.25
  *         motion: [ 1.0, 3.0 ]
+ *       # Luminance sharpening of the output over the total gain: unsharp
+ *       # mask amount, coring of the remaining noise and halo limit in
+ *       # output levels (0..1)
+ *       sharpen:
+ *         gain: [ 1.0, 16.0, 64.0 ]
+ *         value: [ 0.8, 0.5, 0.25 ]
+ *         coring: [ 0.004, 0.008, 0.012 ]
+ *         halo: 0.02
  *
- * A strength of 0 turns the noise reduction off, without 'chroma' or
- * 'temporal' there is no chroma or temporal noise reduction.
+ * A strength of 0 turns the noise reduction off, without 'chroma', 'temporal'
+ * or 'sharpen' there is no chroma or temporal noise reduction or sharpening.
  */
 int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
 {
@@ -106,6 +114,17 @@ int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningD
 		}
 		motionLow_ = motion[0];
 		motionHigh_ = motion[1];
+	}
+
+	if (tuningData.contains("sharpen")) {
+		const ValueNode &sharpen = tuningData["sharpen"];
+		sharpenCorings_ = sharpen["coring"].get<std::vector<double>>().value_or(utils::defopt);
+		if (parseTable(sharpen, sharpenGains_, sharpenAmounts_) ||
+		    sharpenCorings_.size() != sharpenGains_.size()) {
+			LOG(IPASoftDenoise, Error) << "Invalid 'sharpen', expected as many 'coring' as 'gain'";
+			return -EINVAL;
+		}
+		sharpenHalo_ = sharpen["halo"].get<double>(0.02);
 	}
 
 	return 0;
@@ -172,10 +191,17 @@ void Denoise::prepare(IPAContext &context,
 		params->tnrMotionHigh = motionHigh_;
 	}
 
+	if (!sharpenGains_.empty()) {
+		params->sharpenAmount = interpolate(sharpenGains_, sharpenAmounts_, gain);
+		params->sharpenCoring = interpolate(sharpenGains_, sharpenCorings_, gain);
+		params->sharpenHalo = sharpenHalo_;
+	}
+
 	LOG(IPASoftDenoise, Debug)
 		<< "Gain " << gain << ", strength " << std::sqrt(k2)
 		<< ", chroma " << params->chromaStrength
-		<< ", temporal " << params->tnrCurrent;
+		<< ", temporal " << params->tnrCurrent
+		<< ", sharpen " << params->sharpenAmount;
 }
 
 REGISTER_IPA_ALGORITHM(Denoise, "Denoise")
