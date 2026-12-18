@@ -67,6 +67,7 @@ public:
 		    y >= (window_.y + window_.height))
 			return;
 
+		setAeRow(y - window_.y);
 		(this->*stats0_)(src, stats_[statsBufferIndex]);
 	}
 
@@ -104,6 +105,12 @@ private:
 	void statsGBRG12PLine0(const uint8_t *src[], SwIspStats &stats);
 
 	void processBayerFrame2(MappedFrameBuffer &in);
+
+	/* Exposure grid and downscaled image, for the packed 10 bit formats */
+	void setupAeGrid();
+	void setAeRow(unsigned int y);
+	void accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
+			  unsigned int gr, unsigned int gb, unsigned int b);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
 
 	processFrameFn processFrame_;
@@ -124,6 +131,13 @@ private:
 	unsigned int sumShift_;
 	bool quadBayer_;
 	BayerFormat::Order quadBayerOrder_ = BayerFormat::RGGB;
+
+	bool aeGrid_ = false;
+	/* Zone and thumbnail column per sampled block, row offsets per line */
+	std::vector<uint16_t> aeZoneX_;
+	std::vector<uint16_t> thumbX_;
+	unsigned int aeZoneRow_ = 0;
+	unsigned int thumbRow_ = 0;
 
 	std::vector<SwIspStats> stats_;
 	SharedMemObject<SwIspStats> sharedStats_;
