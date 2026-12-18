@@ -46,8 +46,9 @@ constexpr float kStrengthThreshold = 0.02f;
  * At configure time the tables are resampled to the part of the pixel array
  * the sensor mode reads out. Per frame the table is interpolated by the
  * colour temperature of the AWB. Towards high analogue gain (dark scenes) the
- * correction fades out between gainFadeStart and gainFadeEnd, it would mainly
- * amplify the noise in the corners there.
+ * luminance part of the correction fades out between gainFadeStart and
+ * gainFadeEnd, it would mainly amplify the noise in the corners there; the
+ * colour part stays.
  */
 int Lsc::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
 {
@@ -195,10 +196,14 @@ void Lsc::prepare(IPAContext &context,
 				     ? 0.0f
 				     : static_cast<float>(ct - lo.ct) / (hi.ct - lo.ct);
 
-	const RGB<float> one{ { 1.0f, 1.0f, 1.0f } };
+	/*
+	 * Fade out only the luminance part (the green gain) and keep the
+	 * colour ratios: the corners stay neutral in the dark.
+	 */
 	for (size_t i = 0; i < params->lscGains.size(); i++) {
 		RGB<float> g = lo.gains[i] * (1.0f - lambda) + hi.gains[i] * lambda;
-		params->lscGains[i] = one + (g - one) * strength;
+		const float luminance = 1.0f + (g.g() - 1.0f) * strength;
+		params->lscGains[i] = g * (luminance / g.g());
 	}
 
 	/* 0 means no correction for the debayer. */
