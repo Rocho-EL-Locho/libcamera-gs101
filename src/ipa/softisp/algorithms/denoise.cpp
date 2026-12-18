@@ -59,6 +59,11 @@ namespace ipa::softisp::algorithms {
  *         value: [ 0.8, 0.5, 0.25 ]
  *         coring: [ 0.004, 0.008, 0.012 ]
  *         halo: 0.02
+ *       # Share of the cross colour detail in the demosaicing over the total
+ *       # gain (Android's hpf_power)
+ *       demosaic:
+ *         gain: [ 1.0, 4.0, 32.0, 64.0, 128.0 ]
+ *         value: [ 0.5, 0.4, 0.4, 0.2, 0.08 ]
  *
  * A strength of 0 turns the noise reduction off, without 'chroma', 'temporal'
  * or 'sharpen' there is no chroma or temporal noise reduction or sharpening.
@@ -125,6 +130,12 @@ int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningD
 			return -EINVAL;
 		}
 		sharpenHalo_ = sharpen["halo"].get<double>(0.02);
+	}
+
+	if (tuningData.contains("demosaic") &&
+	    parseTable(tuningData["demosaic"], demosaicGains_, demosaicHpfs_)) {
+		LOG(IPASoftDenoise, Error) << "Invalid 'demosaic'";
+		return -EINVAL;
 	}
 
 	return 0;
@@ -197,11 +208,15 @@ void Denoise::prepare(IPAContext &context,
 		params->sharpenHalo = sharpenHalo_;
 	}
 
+	if (!demosaicGains_.empty())
+		params->demosaicHpf = std::min(interpolate(demosaicGains_, demosaicHpfs_, gain), 1.0);
+
 	LOG(IPASoftDenoise, Debug)
 		<< "Gain " << gain << ", strength " << std::sqrt(k2)
 		<< ", chroma " << params->chromaStrength
 		<< ", temporal " << params->tnrCurrent
-		<< ", sharpen " << params->sharpenAmount;
+		<< ", sharpen " << params->sharpenAmount
+		<< ", demosaic " << params->demosaicHpf;
 }
 
 REGISTER_IPA_ALGORITHM(Denoise, "Denoise")

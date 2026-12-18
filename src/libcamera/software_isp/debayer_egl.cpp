@@ -125,6 +125,7 @@ int DebayerEGL::getShaderVariableLocations(void)
 	ltmEnableUniform_ = glGetUniformLocation(programId_, "ltm_enable");
 	chromaUniformDataIn_ = glGetUniformLocation(programId_, "tex_chroma");
 	chromaStrengthUniform_ = glGetUniformLocation(programId_, "chroma_strength");
+	demosaicHpfUniform_ = glGetUniformLocation(programId_, "dm_hpf");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
@@ -656,6 +657,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	if (chroma_ && chromaA_)
 		glUniform1i(chromaUniformDataIn_, chromaA_->texture_unit_uniform_id_);
 	glUniform1f(chromaStrengthUniform_, chroma_ && chromaA_ ? params.chromaStrength : 0.0f);
+	glUniform1f(demosaicHpfUniform_, params.demosaicHpf);
 
 	return;
 }

@@ -83,6 +83,7 @@ uniform float ltm_enable;
 #if defined (DENOISED)
 uniform sampler2D tex_chroma;
 uniform float chroma_strength;
+uniform float dm_hpf;
 #endif
 
 #if defined (DENOISED)
@@ -325,16 +326,22 @@ void main(void)
 	 * balance gains first, as in a hardware ISP (in strongly coloured light
 	 * a 2 pixel dot pattern appears otherwise). The result goes back to the
 	 * normalised raw colour for the rest of the chain.
+	 *
+	 * As Android's demosaicing block, only part of the cross colour detail
+	 * is added to the bilinear interpolation: dm_hpf (from the tuning, lower
+	 * at high gain), less in saturated colours where the colours do not
+	 * correlate. Each interpolated value stays within the range of the
+	 * neighbours it comes from.
 	 */
 	vec2 px = vec2(1.0, 0.0) / tex_size;
 	vec2 py = vec2(0.0, 1.0) / tex_size;
 	#define mhc(o) dn_value(texture2D(tex_y, center_bytes + (o)))
 	float C = mhc(vec2(0.0));
-	float h1 = mhc(-px) + mhc(px);
-	float v1 = mhc(-py) + mhc(py);
+	vec2 hn = vec2(mhc(-px), mhc(px));
+	vec2 vn = vec2(mhc(-py), mhc(py));
+	vec4 dn = vec4(mhc(-px - py), mhc(px - py), mhc(-px + py), mhc(px + py));
 	float h2 = mhc(-2.0 * px) + mhc(2.0 * px);
 	float v2 = mhc(-2.0 * py) + mhc(2.0 * py);
-	float dg = mhc(-px - py) + mhc(px - py) + mhc(-px + py) + mhc(px + py);
 
 	/* Gains of the centre (also H2, V2), H1, V1 and D samples */
 	vec4 f = even_col == even_row ?
@@ -345,14 +352,34 @@ void main(void)
 	C = (C - bl) * bs * f.x;
 	h2 = (h2 - 2.0 * bl) * bs * f.x;
 	v2 = (v2 - 2.0 * bl) * bs * f.x;
-	h1 = (h1 - 2.0 * bl) * bs * f.y;
-	v1 = (v1 - 2.0 * bl) * bs * f.z;
-	dg = (dg - 4.0 * bl) * bs * f.w;
+	hn = (hn - bl) * bs * f.y;
+	vn = (vn - bl) * bs * f.z;
+	dn = (dn - bl) * bs * f.w;
+	float h1 = hn.x + hn.y;
+	float v1 = vn.x + vn.y;
+	float dg = dot(dn, vec4(1.0));
+
+	/* Bilinear values and the saturation of the bilinear colour */
+	float gBil = (h1 + v1) * 0.25;
+	float oBil = dg * 0.25;
+	float hBil = h1 * 0.5;
+	float vBil = v1 * 0.5;
+	vec3 bil = even_col == even_row ? vec3(C, gBil, oBil) : vec3(C, hBil, vBil);
+	float top = max(max(bil.x, bil.y), bil.z);
+	float sat = (top - min(min(bil.x, bil.y), bil.z)) / max(top, 1e-4);
+	float hpf = dm_hpf * (1.0 - sat);
 
 	float gAtRB = (4.0 * C + 2.0 * (h1 + v1) - (h2 + v2)) * 0.125;
 	float opposite = (6.0 * C + 2.0 * dg - 1.5 * (h2 + v2)) * 0.125;
 	float horizontal = (5.0 * C + 4.0 * h1 - dg - h2 + 0.5 * v2) * 0.125;
 	float vertical = (5.0 * C + 4.0 * v1 - dg - v2 + 0.5 * h2) * 0.125;
+
+	vec2 gRange = vec2(min(min(hn.x, hn.y), min(vn.x, vn.y)), max(max(hn.x, hn.y), max(vn.x, vn.y)));
+	vec2 dRange = vec2(min(min(dn.x, dn.y), min(dn.z, dn.w)), max(max(dn.x, dn.y), max(dn.z, dn.w)));
+	gAtRB = clamp(mix(gBil, gAtRB, hpf), gRange.x, gRange.y);
+	opposite = clamp(mix(oBil, opposite, hpf), dRange.x, dRange.y);
+	horizontal = clamp(mix(hBil, horizontal, hpf), min(hn.x, hn.y), max(hn.x, hn.y));
+	vertical = clamp(mix(vBil, vertical, hpf), min(vn.x, vn.y), max(vn.x, vn.y));
 
 	rgb = even_col ?
 		(even_row ?
