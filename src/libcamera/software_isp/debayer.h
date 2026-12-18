@@ -53,6 +53,8 @@ public:
 	virtual int start() { return 0; }
 	virtual void stop() {}
 
+	void preferHighCapacity();
+
 	virtual SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) = 0;
 
 	virtual const SharedFD &getStatsFD() = 0;
