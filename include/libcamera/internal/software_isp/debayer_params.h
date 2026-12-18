@@ -121,6 +121,12 @@ struct DebayerParams {
 	float sharpenAmount = 0.0f;
 	float sharpenCoring = 0.0f;
 	float sharpenHalo = 0.0f;
+
+	/*
+	 * Share of the cross colour detail (Malvar-He-Cutler) added to the
+	 * bilinear demosaicing of the noise reduced data, 0..1.
+	 */
+	float demosaicHpf = 1.0f;
 };
 
 } /* namespace libcamera */

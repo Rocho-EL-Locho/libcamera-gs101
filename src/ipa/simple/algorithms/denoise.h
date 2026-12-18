@@ -55,6 +55,9 @@ private:
 	std::vector<double> sharpenAmounts_;
 	std::vector<double> sharpenCorings_;
 	double sharpenHalo_;
+
+	std::vector<double> demosaicGains_;
+	std::vector<double> demosaicHpfs_;
 };
 
 } /* namespace ipa::soft::algorithms */

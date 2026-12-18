@@ -189,6 +189,7 @@ private:
 	std::unique_ptr<eGLImage> chromaB_;
 	GLint chromaUniformDataIn_;
 	GLint chromaStrengthUniform_;
+	GLint demosaicHpfUniform_;
 
 	/*
 	 * Temporal noise reduction of the raw data, recursive over two RGBA8
