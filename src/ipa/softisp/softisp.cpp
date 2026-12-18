@@ -80,6 +80,7 @@ private:
 	DebayerParams *params_;
 	std::unique_ptr<SwIspStats> statsCopy_ = std::make_unique<SwIspStats>();
 	SwIspStats *stats_;
+	ControlInfoMap lensInfoMap_;
 
 	/* Local parameter storage */
 	struct IPAContext context_;
@@ -211,6 +212,7 @@ int IPASoftIsp::init(const IPASettings &settings,
 int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
 {
 	context_.sensorControls = configInfo.sensorControls;
+	lensInfoMap_ = configInfo.lensControls;
 	context_.sensorInfo = configInfo.sensorInfo;
 
 	const ControlInfo &exposureInfo = context_.sensorControls.find(V4L2_CID_EXPOSURE)->second;
@@ -220,6 +222,14 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
 	context_.configuration = {};
 	context_.activeState = {};
 	context_.frameContexts.clear();
+
+	const auto focusInfo = lensInfoMap_.find(V4L2_CID_FOCUS_ABSOLUTE);
+	if (focusInfo != lensInfoMap_.end()) {
+		context_.configuration.lens.present = true;
+		context_.configuration.lens.min = focusInfo->second.min().get<int32_t>();
+		context_.configuration.lens.max = focusInfo->second.max().get<int32_t>();
+		context_.configuration.lens.def = focusInfo->second.def().get<int32_t>();
+	}
 
 	auto &agc = context_.configuration.agc;
 	agc.lineDuration = context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
@@ -395,7 +405,11 @@ void IPASoftIsp::processStats(const uint32_t frame,
 			  static_cast<int32_t>(std::lround(frameContext.sensor.dgain *
 							   *context_.configuration.agc.dgainUnity)));
 
-	setSensorControls.emit(ctrls);
+	ControlList lensCtrls(lensInfoMap_);
+	if (context_.configuration.lens.present && context_.activeState.lens.valid)
+		lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, context_.activeState.lens.position);
+
+	setSensorControls.emit(ctrls, lensCtrls);
 }
 
 std::string IPASoftIsp::logPrefix() const
