@@ -50,6 +50,11 @@ private:
 	double temporalScale_;
 	double motionLow_;
 	double motionHigh_;
+
+	std::vector<double> sharpenGains_;
+	std::vector<double> sharpenAmounts_;
+	std::vector<double> sharpenCorings_;
+	double sharpenHalo_;
 };
 
 } /* namespace ipa::soft::algorithms */

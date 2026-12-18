@@ -77,10 +77,12 @@ private:
 	int initDenoiseShader(const std::vector<std::string> &shaderEnv);
 	int initChromaShaders(const std::vector<std::string> &shaderEnv);
 	int initTnrShader(const std::vector<std::string> &shaderEnv);
+	int initSharpenShader(const std::vector<std::string> &shaderEnv);
 	int drawPass(GLuint programId, eGLImage &target);
 	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
 	int chromaGPU(const DebayerParams &params);
 	int tnrGPU(const DebayerParams &params);
+	int sharpenGPU(eGLImage &output, const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -204,6 +206,16 @@ private:
 	unsigned int tnrIndex_ = 0;
 	bool tnrValid_ = false;
 	eGLImage *bayerImage_ = nullptr;
+
+	/*
+	 * Sharpening: the debayer pass renders into sharpImage_ (output size,
+	 * texture unit 11), the sharpening pass from there to the output
+	 */
+	GLuint shProgramId_ = 0;
+	GLint shTexIn_;
+	GLint shStep_;
+	GLint shParams_;
+	std::unique_ptr<eGLImage> sharpImage_;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

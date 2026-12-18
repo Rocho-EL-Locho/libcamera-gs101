@@ -305,7 +305,8 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 
 	std::vector<std::string> passEnv;
 	egl_.pushEnv(passEnv, "#version 100");
-	if (denoise_ && (initDenoiseShader(passEnv) || initTnrShader(passEnv)))
+	if (denoise_ && (initDenoiseShader(passEnv) || initTnrShader(passEnv) ||
+			 initSharpenShader(passEnv)))
 		return -ENODEV;
 
 	chroma_ = denoise_ && chromaSupported_;
@@ -389,6 +390,18 @@ int DebayerEGL::initTnrShader(const std::vector<std::string> &shaderEnv)
 	tnrBlackLevel_ = glGetUniformLocation(tnrProgramId_, "black_level");
 	tnrModel_ = glGetUniformLocation(tnrProgramId_, "tnr_model");
 	tnrMotion_ = glGetUniformLocation(tnrProgramId_, "tnr_motion");
+
+	return 0;
+}
+
+int DebayerEGL::initSharpenShader(const std::vector<std::string> &shaderEnv)
+{
+	if (initPassProgram(shProgramId_, sharpen_frag, shaderEnv))
+		return -ENODEV;
+
+	shTexIn_ = glGetUniformLocation(shProgramId_, "tex_in");
+	shStep_ = glGetUniformLocation(shProgramId_, "tex_step");
+	shParams_ = glGetUniformLocation(shProgramId_, "sh_params");
 
 	return 0;
 }
@@ -1040,6 +1053,16 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
  * result where nothing moved, into the other of two textures. Without a valid
  * previous result (first frame, after a pause) the current frame passes.
  */
+int DebayerEGL::sharpenGPU(eGLImage &output, const DebayerParams &params)
+{
+	egl_.useProgram(shProgramId_);
+	glUniform1i(shTexIn_, sharpImage_->texture_unit_uniform_id_);
+	glUniform2f(shStep_, 1.0f / sharpImage_->width_, 1.0f / sharpImage_->height_);
+	glUniform3f(shParams_, params.sharpenAmount, params.sharpenCoring, params.sharpenHalo);
+
+	return drawPass(shProgramId_, output);
+}
+
 int DebayerEGL::tnrGPU(const DebayerParams &params)
 {
 	for (unsigned int i = 0; i < 2; i++) {
@@ -1102,8 +1125,15 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(params))
 		return -ENODEV;
 
+	const bool sharpen = denoise_ && params.sharpenAmount > 0.0f;
+	if (sharpen && !sharpImage_) {
+		sharpImage_ = std::make_unique<eGLImage>(GL_RGBA, outputSize_.width, outputSize_.height,
+							 outputSize_.width * 4, GL_TEXTURE11, 11);
+		egl_.createTexture2D(*sharpImage_, nullptr);
+	}
+
 	egl_.useProgram(programId_);
-	egl_.attachTextureToFBO(*eglImageOut);
+	egl_.attachTextureToFBO(sharpen ? *sharpImage_ : *eglImageOut);
 	setShaderVariableValues(*eglImageIn, params);
 
 	const Rectangle viewport = softwareIspViewport({ width_, height_ }, outputSize_,
@@ -1116,9 +1146,12 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (err != GL_NO_ERROR) {
 		LOG(eGL, Error) << "Drawing scene fail " << err;
 		return -ENODEV;
-	} else {
-		egl_.flushOutput();
 	}
+
+	if (sharpen && sharpenGPU(*eglImageOut, params))
+		return -ENODEV;
+
+	egl_.flushOutput();
 
 	return 0;
 }
@@ -1216,10 +1249,12 @@ void DebayerEGL::stop()
 	chromaB_.reset();
 	tnrImage_[0].reset();
 	tnrImage_[1].reset();
+	sharpImage_.reset();
 	tnrValid_ = false;
 	bayerImage_ = nullptr;
 
-	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_, &tnrProgramId_ }) {
+	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_, &tnrProgramId_,
+			    &shProgramId_ }) {
 		if (*id)
 			glDeleteProgram(*id);
 		*id = 0;

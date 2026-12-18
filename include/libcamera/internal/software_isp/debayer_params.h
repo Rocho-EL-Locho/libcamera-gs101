@@ -113,6 +113,14 @@ struct DebayerParams {
 	float tnrScale = 0.25f;
 	float tnrMotionLow = 1.0f;
 	float tnrMotionHigh = 3.0f;
+
+	/*
+	 * Luminance sharpening of the output: unsharp mask amount (0 = off),
+	 * coring and halo limit in output levels (0..1).
+	 */
+	float sharpenAmount = 0.0f;
+	float sharpenCoring = 0.0f;
+	float sharpenHalo = 0.0f;
 };
 
 } /* namespace libcamera */

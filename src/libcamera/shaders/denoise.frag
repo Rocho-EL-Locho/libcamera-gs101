@@ -10,6 +10,9 @@
  * sigma^2 = dn_model.x * v + dn_model.y, already scaled by the strength.
  * dn_model.z scales the variance of red and blue.
  *
+ * Defect pixels (hot or dead), far outside the range of their same colour
+ * neighbours, are first clamped into that range.
+ *
  * The result goes to an RGBA8 texture as a 16-bit value in red (high byte)
  * and green (low byte), the debayer shader reads it from there.
  */
@@ -64,14 +67,25 @@ void main(void)
 		vec4 diag = vec4(neighbour(p, vec2(-2.0, -2.0)), neighbour(p, vec2(2.0, -2.0)),
 				 neighbour(p, vec2(-2.0, 2.0)), neighbour(p, vec2(2.0, 2.0)));
 
-		/* Less noisy centre estimate for the range weights */
-		float guide = 0.5 * c + 0.125 * dot(orth, vec4(1.0));
 		float scale = 1.0 - black_level;
-		float v = max((guide - black_level) / scale, 0.0);
+		float mean = 0.125 * (dot(orth, vec4(1.0)) + dot(diag, vec4(1.0)));
+		float v = max((mean - black_level) / scale, 0.0);
 		float variance = (dn_model.x * v + dn_model.y) * scale * scale;
 		if (!green)
 			variance *= dn_model.z;
 		float inv = 0.5 / max(variance, 1e-12);
+
+		/* Defect pixels: more than 3 sigma outside the neighbours' range */
+		vec4 lo4 = min(orth, diag);
+		vec4 hi4 = max(orth, diag);
+		float lo = min(min(lo4.x, lo4.y), min(lo4.z, lo4.w));
+		float hi = max(max(hi4.x, hi4.y), max(hi4.z, hi4.w));
+		float margin = 3.0 * sqrt(variance);
+		if (c > hi + margin || c < lo - margin)
+			c = clamp(c, lo, hi);
+
+		/* Less noisy centre estimate for the range weights */
+		float guide = 0.5 * c + 0.125 * dot(orth, vec4(1.0));
 
 		/* Spatial weights exp(-d^2 / 8) for d^2 = 4, 8 and 2 */
 		vec4 d;
