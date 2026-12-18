@@ -31,10 +31,18 @@ private:
 	static double interpolate(const std::vector<double> &gains,
 				  const std::vector<double> &values, double gain);
 
+	int parseNoiseTable(const ValueNode &tuningData);
+	void noise(double gain, double &slope, double &offset) const;
+
 	/* sigma^2 = shot * gain * v + read * gain^2 + floor */
 	double shot_;
 	double read_;
 	double floor_;
+
+	/* Or per gain from a sigma table: sigma^2 = slope * v + offset */
+	std::vector<double> tableGains_;
+	std::vector<double> tableSlopes_;
+	std::vector<double> tableOffsets_;
 
 	std::vector<double> gains_;
 	std::vector<double> strengths_;
