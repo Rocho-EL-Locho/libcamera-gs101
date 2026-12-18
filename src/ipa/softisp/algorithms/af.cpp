@@ -12,6 +12,12 @@
  * over five statistics. The focus value is the energy of gAF's band-pass
  * filters (SwStatsCpu).
  *
+ * At the end of the search range the search turns around once; at the second
+ * end it has a peak only if max/min of the focus values reaches
+ * thres_flat_curve_ratio, otherwise it fails and parks the lens at the fail
+ * position (enable_infinite_fail_position: the hyperfocal anchor) like
+ * gaf_contrast_algo_legacy.cc (libg3a 0x7dfc40, 0x7e2860).
+ *
  * Not Android: no phase detection (the PD data of the GN1 would force the
  * CSIS to 8 bits without the PDP behind it), no face/gyro logic.
  *
@@ -46,6 +52,8 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 	range_ = tuningData["range"].get<int>(range_);
 	macroLogical_ = tuningData["macroLogical"].get<int>(macroLogical_);
 	infinityLogical_ = tuningData["infinityLogical"].get<int>(infinityLogical_);
+	hyperfocalLogical_ = tuningData["hyperfocalLogical"].get<int>(hyperfocalLogical_);
+	flatRatio_ = tuningData["flatCurveRatio"].get<double>(flatRatio_);
 	macroDistance_ = tuningData["macroDistance"].get<float>(macroDistance_);
 	searchMin_ = tuningData["searchMin"].get<int>(searchMin_);
 	searchMax_ = tuningData["searchMax"].get<int>(searchMax_);
@@ -216,6 +224,9 @@ void Af::startSearch(IPAContext &context)
 	origin_ = std::clamp(position_, searchMin_, searchMax_);
 	direction_ = origin_ < centre_ ? 1 : -1;
 	reversed_ = false;
+	turned_ = false;
+	fvMin_ = 0.0;
+	fvMax_ = 0.0;
 	phase_ = Phase::Coarse;
 	state_ = controls::AfStateScanning;
 	changed_ = 0;
@@ -231,6 +242,14 @@ void Af::startFine(IPAContext &context)
 	phase_ = Phase::Fine;
 	fineEnd_ = std::min(centre + span + fineOver_ * fineStep_, searchMax_);
 	moveTo(context, std::max(centre - span, searchMin_));
+}
+
+void Af::endSearch(IPAContext &context, int position, int32_t state)
+{
+	moveTo(context, position);
+	phase_ = Phase::Focused;
+	focusedFv_ = 0.0;
+	state_ = state;
 }
 
 void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
@@ -251,7 +270,11 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 
 	switch (phase_) {
 	case Phase::Coarse: {
+		LOG(IPASoftAf, Debug) << "Coarse " << position_ << " FV " << fv
+				      << " level " << luma;
 		samples_.push_back({ position_, fv });
+		fvMin_ = samples_.size() == 1 ? fv : std::min(fvMin_, fv);
+		fvMax_ = std::max(fvMax_, fv);
 		const double best = std::max_element(samples_.begin(), samples_.end(),
 						     [](const Sample &a, const Sample &b) {
 							     return a.fv < b.fv;
@@ -278,19 +301,46 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		const bool atEnd = next < searchMin_ || next > searchMax_;
 		if (below(2, stop2_) || below(3, stop3_)) {
 			startFine(context);
-		} else if (atEnd && !reversed_ && n == 1) {
+			break;
+		}
+		if (!atEnd) {
+			moveTo(context, next);
+			break;
+		}
+
+		/*
+		 * First end of the range: continue behind the samples on the
+		 * other side of the origin.
+		 */
+		if (!turned_) {
+			turned_ = true;
 			reversed_ = true;
 			direction_ = -direction_;
-			moveTo(context, origin_ + direction_ * coarseStep(origin_));
-		} else if (atEnd) {
+			const auto [lo, hi] = std::minmax_element(samples_.begin(), samples_.end(),
+								  [](const Sample &a, const Sample &b) {
+									  return a.position < b.position;
+								  });
+			const int edge = direction_ > 0 ? hi->position : lo->position;
+			const int back = edge + direction_ * coarseStep(edge);
+			if (back >= searchMin_ && back <= searchMax_) {
+				moveTo(context, back);
+				break;
+			}
+		}
+
+		/* Both ends reached: a peak only if the curve is not flat */
+		const double ratio = fvMin_ > 0.0 ? fvMax_ / fvMin_ : fvMax_;
+		if (ratio >= flatRatio_) {
 			startFine(context);
 		} else {
-			moveTo(context, next);
+			LOG(IPASoftAf, Debug) << "Search failed: flat curve " << ratio;
+			endSearch(context, hyperfocalLogical_, controls::AfStateFailed);
 		}
 		break;
 	}
 
 	case Phase::Fine: {
+		LOG(IPASoftAf, Debug) << "Fine " << position_ << " FV " << fv;
 		samples_.push_back({ position_, fv });
 		const double best = std::max_element(samples_.begin(), samples_.end(),
 						     [](const Sample &a, const Sample &b) {
@@ -301,14 +351,10 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 				     samples_[n - 1].fv < (1.0 - fineDrop_) * best &&
 				     samples_[n - 2].fv < (1.0 - fineDrop_) * best &&
 				     samples_[n - 3].fv >= samples_[n - 2].fv;
-		if (dropped || position_ + fineStep_ > fineEnd_) {
-			moveTo(context, peak(samples_));
-			phase_ = Phase::Focused;
-			focusedFv_ = 0.0;
-			state_ = controls::AfStateFocused;
-		} else {
+		if (dropped || position_ + fineStep_ > fineEnd_)
+			endSearch(context, peak(samples_), controls::AfStateFocused);
+		else
 			moveTo(context, position_ + fineStep_);
-		}
 		break;
 	}
 
@@ -317,7 +363,8 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		if (focusedFv_ == 0.0) {
 			focusedFv_ = fv;
 			focusedLuma_ = luma;
-			LOG(IPASoftAf, Debug) << "Focused at " << position_ << " (DAC "
+			LOG(IPASoftAf, Debug) << (state_ == controls::AfStateFailed ? "Failed" : "Focused")
+					      << " at " << position_ << " (DAC "
 					      << dac(position_) << "), FV " << fv
 					      << ", level " << luma;
 			break;
