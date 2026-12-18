@@ -49,9 +49,20 @@ struct IPASessionConfiguration {
 	struct {
 		std::optional<uint8_t> level;
 	} black;
+	/* Focus lens (V4L2_CID_FOCUS_ABSOLUTE), if the camera has one */
+	struct {
+		bool present;
+		int32_t min, max, def;
+	} lens;
 };
 
 struct IPAActiveState {
+	/* Lens position to apply, set by the Af algorithm */
+	struct {
+		int32_t position;
+		bool valid;
+	} lens;
+
 	struct {
 		int32_t exposure;
 		double again;
