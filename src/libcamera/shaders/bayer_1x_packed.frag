@@ -309,6 +309,40 @@ void main(void)
 	 *   B = C = (0,0).r
 	 */
 
+#if defined (DENOISED)
+	/*
+	 * Malvar-He-Cutler demosaicing (gradient corrected bilinear, 5x5) on
+	 * the 16-bit values of the noise reduction:
+	 *   G at R/B:       (4C + 2(H1 + V1) - (H2 + V2)) / 8
+	 *   B at R, R at B: (6C + 2D - 3/2 (H2 + V2)) / 8
+	 *   at G, colour of the horizontal neighbours: (5C + 4H1 - D - H2 + V2/2) / 8
+	 *   at G, colour of the vertical neighbours:   (5C + 4V1 - D - V2 + H2/2) / 8
+	 * H1/V1: sums of the horizontal/vertical neighbours at distance 1,
+	 * H2/V2 at distance 2, D: sum of the diagonal neighbours.
+	 */
+	vec2 px = vec2(1.0, 0.0) / tex_size;
+	vec2 py = vec2(0.0, 1.0) / tex_size;
+	#define mhc(o) dn_value(texture2D(tex_y, center_bytes + (o)))
+	float C = mhc(vec2(0.0));
+	float h1 = mhc(-px) + mhc(px);
+	float v1 = mhc(-py) + mhc(py);
+	float h2 = mhc(-2.0 * px) + mhc(2.0 * px);
+	float v2 = mhc(-2.0 * py) + mhc(2.0 * py);
+	float dg = mhc(-px - py) + mhc(px - py) + mhc(-px + py) + mhc(px + py);
+
+	float gAtRB = (4.0 * C + 2.0 * (h1 + v1) - (h2 + v2)) * 0.125;
+	float opposite = (6.0 * C + 2.0 * dg - 1.5 * (h2 + v2)) * 0.125;
+	float horizontal = (5.0 * C + 4.0 * h1 - dg - h2 + 0.5 * v2) * 0.125;
+	float vertical = (5.0 * C + 4.0 * v1 - dg - v2 + 0.5 * h2) * 0.125;
+
+	rgb = even_col ?
+		(even_row ?
+			vec3(C, gAtRB, opposite) :
+			vec3(vertical, C, horizontal)) :
+		(even_row ?
+			vec3(horizontal, C, vertical) :
+			vec3(opposite, gAtRB, C));
+#else
 	/*
 	 * Fetch the values and precalculate the terms:
 	 *   patterns.x = (A0 + A1) / 2.0
@@ -359,6 +393,7 @@ void main(void)
 		(even_row ?
 			vec3(patterns.y, C, patterns.x) :
 			vec3(patterns.wz, C));
+#endif /* DENOISED */
 
 	/*
 	 * \todo: Black level normalising, AWB and digital gain could be
