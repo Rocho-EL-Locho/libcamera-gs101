@@ -45,6 +45,12 @@ struct IPASessionConfiguration {
 		int32_t vblankMax;
 		int32_t frameLengthDefault;
 		int32_t exposureMargin;
+		/*
+		 * Digital gain of the sensor, if it has the control: code for
+		 * unity gain and largest gain.
+		 */
+		std::optional<int32_t> dgainUnity;
+		double dgainMax;
 	} agc;
 	struct {
 		std::optional<uint8_t> level;
@@ -57,6 +63,7 @@ struct IPAActiveState {
 	struct {
 		int32_t exposure;
 		double again;
+		double dgain;
 		int32_t vblank;
 		bool valid;
 	} agc;
@@ -99,6 +106,7 @@ struct IPAFrameContext : public FrameContext {
 	struct {
 		int32_t exposure;
 		double gain;
+		double dgain;
 		int32_t vblank;
 	} sensor;
 

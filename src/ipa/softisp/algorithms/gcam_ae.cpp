@@ -52,6 +52,7 @@ namespace ipa::softisp::algorithms {
  *       kp: 0.43
  *       tolerance: 0.03
  *       maxHdrRatio: 4.0
+ *       maxDigitalGain: 4.0     # of the sensor, beyond the analogue gain
  *       timeout: 50             # ms
  *
  * Without an answer from the service the exposure stays as it is.
@@ -73,6 +74,7 @@ int GcamAe::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningDa
 	kp_ = tuningData["kp"].get<double>(0.43);
 	tolerance_ = tuningData["tolerance"].get<double>(0.03);
 	maxHdrRatio_ = tuningData["maxHdrRatio"].get<double>(4.0);
+	maxDigitalGain_ = tuningData["maxDigitalGain"].get<double>(4.0);
 	timeoutMs_ = tuningData["timeout"].get<int>(50);
 
 	if (socketPath_.size() >= sizeof(sockaddr_un::sun_path) || kp_ <= 0.0 ||
@@ -189,7 +191,7 @@ void GcamAe::fillRequest(const IPAContext &context, const IPAFrameContext &frame
 	const auto &config = context.configuration.agc;
 	const double exposureMs = config.lineDuration.get<std::milli>() *
 				  frameContext.sensor.exposure;
-	const double gain = std::max(frameContext.sensor.gain, 1.0);
+	const double gain = std::max(frameContext.sensor.gain * frameContext.sensor.dgain, 1.0);
 
 	request = {};
 	request.magie = GCAM_AE_MAGIE;
@@ -274,7 +276,12 @@ void GcamAe::applyExposure(IPAContext &context, IPAFrameContext &frameContext,
 
 	int32_t exposure = std::max<int32_t>(std::lround(exposureMs / lineMs),
 					     config.exposureMin);
-	gain = std::clamp(gain, config.againMin, config.againMax);
+
+	/* Analogue gain first, the rest as digital gain of the sensor. */
+	const double again = std::clamp(gain, config.againMin, config.againMax);
+	double dgain = 1.0;
+	if (config.dgainUnity)
+		dgain = std::clamp(gain / again, 1.0, std::min(maxDigitalGain_, config.dgainMax));
 
 	/* Long exposures need long frames: down to maxExposureMs_ (15 fps). */
 	if (config.vblankDefault) {
@@ -289,10 +296,12 @@ void GcamAe::applyExposure(IPAContext &context, IPAFrameContext &frameContext,
 	}
 
 	frameContext.sensor.exposure = exposure;
-	frameContext.sensor.gain = gain;
+	frameContext.sensor.gain = again;
+	frameContext.sensor.dgain = dgain;
 
 	context.activeState.agc.exposure = exposure;
-	context.activeState.agc.again = gain;
+	context.activeState.agc.again = again;
+	context.activeState.agc.dgain = dgain;
 	context.activeState.agc.vblank = frameContext.sensor.vblank;
 }
 
@@ -306,6 +315,7 @@ void GcamAe::process(IPAContext &context,
 	utils::Duration exposureTime = config.lineDuration * frameContext.sensor.exposure;
 	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
 	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
+	metadata.set(controls::DigitalGain, frameContext.sensor.dgain);
 	if (config.vblankDefault) {
 		const int32_t height = config.frameLengthDefault - *config.vblankDefault;
 		utils::Duration frameDuration = config.lineDuration *
@@ -316,6 +326,7 @@ void GcamAe::process(IPAContext &context,
 	if (!context.activeState.agc.valid) {
 		context.activeState.agc.exposure = frameContext.sensor.exposure;
 		context.activeState.agc.again = frameContext.sensor.gain;
+		context.activeState.agc.dgain = frameContext.sensor.dgain;
 		if (config.vblankDefault)
 			context.activeState.agc.vblank = frameContext.sensor.vblank;
 		context.activeState.agc.valid = true;
@@ -324,6 +335,7 @@ void GcamAe::process(IPAContext &context,
 	auto hold = [&]() {
 		frameContext.sensor.exposure = context.activeState.agc.exposure;
 		frameContext.sensor.gain = context.activeState.agc.again;
+		frameContext.sensor.dgain = context.activeState.agc.dgain;
 		frameContext.sensor.vblank = context.activeState.agc.vblank;
 	};
 
@@ -386,6 +398,7 @@ void GcamAe::process(IPAContext &context,
 		<< "short " << answer.final_short_tet << " long " << answer.final_long_tet
 		<< " brightness " << answer.predicted_image_brightness
 		<< " -> TET " << next << " = " << exposureMs << " ms x " << gain
+		<< " (sensor " << frameContext.sensor.gain << " x " << frameContext.sensor.dgain << ")"
 		<< ", hdr ratio " << ae.hdrRatio
 		<< " (" << answer.dauer_ms << " ms)";
 }

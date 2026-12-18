@@ -214,6 +214,7 @@ void Agc::updateExposure(IPAContext &context, IPAFrameContext &frameContext, dou
 	context.activeState.agc.exposure = exposure;
 	context.activeState.agc.again = again;
 	context.activeState.agc.vblank = frameContext.sensor.vblank;
+	frameContext.sensor.dgain = 1.0;
 
 	LOG(IPASoftExposure, Debug)
 		<< "exposureMSV " << exposureMSV
@@ -290,6 +291,7 @@ void Agc::process(IPAContext &context,
 		frameContext.sensor.exposure = context.activeState.agc.exposure;
 		frameContext.sensor.gain = context.activeState.agc.again;
 		frameContext.sensor.vblank = context.activeState.agc.vblank;
+		frameContext.sensor.dgain = 1.0;
 		return;
 	}
 

@@ -52,6 +52,7 @@ private:
 	double kp_;
 	double tolerance_;
 	double maxHdrRatio_;
+	double maxDigitalGain_;
 	int timeoutMs_;
 
 	int fd_ = -1;

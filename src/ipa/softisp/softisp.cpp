@@ -228,6 +228,20 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
 	 * the dark. The sensor keeps the exposure a margin below the frame
 	 * length; derive it from the limits of the configured mode.
 	 */
+	/*
+	 * The sensor's digital gain can extend the gain beyond the analogue
+	 * one. The default code of the control is taken as unity gain.
+	 */
+	const auto dgainInfo = context_.sensorControls.find(V4L2_CID_DIGITAL_GAIN);
+	if (dgainInfo != context_.sensorControls.end()) {
+		int32_t unity = dgainInfo->second.def().get<int32_t>();
+		if (unity > 0) {
+			agc.dgainUnity = unity;
+			agc.dgainMax =
+				static_cast<double>(dgainInfo->second.max().get<int32_t>()) / unity;
+		}
+	}
+
 	const auto vblankInfo = context_.sensorControls.find(V4L2_CID_VBLANK);
 	if (vblankInfo != context_.sensorControls.end()) {
 		int32_t vblank = vblankInfo->second.def().get<int32_t>();
@@ -337,6 +351,11 @@ void IPASoftIsp::processStats(const uint32_t frame,
 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
 	frameContext.sensor.gain = camHelper ? camHelper->gain(again) : again;
+	frameContext.sensor.dgain = 1.0;
+	if (context_.configuration.agc.dgainUnity && sensorControls.contains(V4L2_CID_DIGITAL_GAIN))
+		frameContext.sensor.dgain =
+			static_cast<double>(sensorControls.get(V4L2_CID_DIGITAL_GAIN).get<int32_t>()) /
+			*context_.configuration.agc.dgainUnity;
 	if (context_.configuration.agc.vblankDefault)
 		frameContext.sensor.vblank = sensorControls.contains(V4L2_CID_VBLANK)
 						     ? sensorControls.get(V4L2_CID_VBLANK).get<int32_t>()
@@ -370,6 +389,10 @@ void IPASoftIsp::processStats(const uint32_t frame,
 		  static_cast<int32_t>(camHelper ? camHelper->gainCode(againNew) : againNew));
 	if (context_.configuration.agc.vblankDefault)
 		ctrls.set(V4L2_CID_VBLANK, frameContext.sensor.vblank);
+	if (context_.configuration.agc.dgainUnity)
+		ctrls.set(V4L2_CID_DIGITAL_GAIN,
+			  static_cast<int32_t>(std::lround(frameContext.sensor.dgain *
+							   *context_.configuration.agc.dgainUnity)));
 
 	setSensorControls.emit(ctrls);
 }
