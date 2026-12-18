@@ -50,10 +50,13 @@ public:
 	bool isValid() const { return sharedStats_.fd().isValid(); }
 
 	const SharedFD &getStatsFD() { return sharedStats_.fd(); }
+	const SharedFD &getPdFD() { return sharedPd_.fd(); }
 
 	const Size &patternSize() { return patternSize_; }
 
 	int configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount = 1);
+	static bool pdGeometry(const StreamConfiguration &inputCfg, unsigned int *offset,
+			       unsigned int *bytes, Size *size);
 	void setWindow(const Rectangle &window);
 	void startFrame(uint32_t frame);
 	void finishFrame(uint32_t frame, uint32_t bufferId);
@@ -150,6 +153,10 @@ private:
 
 	std::vector<SwIspStats> stats_;
 	SharedMemObject<SwIspStats> sharedStats_;
+	/* PD lines behind the image (Pixel 6 GN1, local) */
+	SharedMemObject<SwIspPd> sharedPd_;
+	unsigned int pdOffset_ = 0;
+	unsigned int pdBytes_ = 0;
 	Benchmark bench_;
 };
 

@@ -1671,6 +1671,7 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	inputCfg.pixelFormat = videoFormat.toPixelFormat();
 	inputCfg.size = pipeConfig->captureSize;
 	inputCfg.stride = captureFormat.planes[0].bpl;
+	inputCfg.frameSize = captureFormat.planes[0].size;
 	inputCfg.bufferCount = kNumInternalBuffers;
 
 	if (data->converter_) {

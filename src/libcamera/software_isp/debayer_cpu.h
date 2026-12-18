@@ -48,6 +48,7 @@ public:
 	void stop() override;
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
+	const SharedFD &getPdFD() override { return stats_->getPdFD(); }
 
 private:
 	friend class DebayerCpuThread;
