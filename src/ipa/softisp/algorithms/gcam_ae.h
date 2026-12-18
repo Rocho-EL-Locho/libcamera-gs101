@@ -50,6 +50,7 @@ private:
 	float fNumber_;
 	float minExposureMs_;
 	float maxExposureMs_;
+	double lowLightGain_;
 	double kp_;
 	double tolerance_;
 	double maxHdrRatio_;
