@@ -35,6 +35,7 @@ private:
 		Coarse,		/* hill climbing with the coarse steps */
 		Fine,		/* small steps around the coarse peak */
 		Focused,	/* watch the scene, search again when it changes */
+		Changed,	/* scene changed, wait until it is stable again */
 	};
 
 	struct Sample {
@@ -78,6 +79,11 @@ private:
 	double fineDrop_ = 0.04;
 	double sceneChange_ = 0.20;		/* relative FV change ... */
 	unsigned int sceneFrames_ = 5;		/* ... over this many statistics */
+	double stableChange_ = 0.15;		/* stable again below this ... */
+	unsigned int stableFrames_ = 4;		/* ... over this many statistics */
+	double gainRatio_ = 1.12;		/* restart the search when the gain ... */
+	double exposureRatio_ = 1.2;		/* ... or the exposure changes more */
+	unsigned int fineSamples_ = 2;		/* statistics per fine position */
 	double lumaChange_ = 0.3;
 
 	/* State */
@@ -97,6 +103,14 @@ private:
 	double focusedFv_ = 0.0;
 	double focusedLuma_ = 0.0;
 	unsigned int changed_ = 0;
+	unsigned int stable_ = 0;
+	double prevFv_ = 0.0;
+	double prevLuma_ = 0.0;
+	double fineSum_ = 0.0;
+	unsigned int fineCount_ = 0;
+	bool aeRef_ = false;
+	double aeGain_ = 0.0;
+	double aeExposure_ = 0.0;
 };
 
 } /* namespace ipa::soft::algorithms */

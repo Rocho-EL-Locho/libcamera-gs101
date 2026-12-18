@@ -18,6 +18,12 @@
  * position (enable_infinite_fail_position: the hyperfocal anchor) like
  * gaf_contrast_algo_legacy.cc (libg3a 0x7dfc40, 0x7e2860).
  *
+ * Like gAF the search restarts when the gain changes by more than x1.12 or the
+ * exposure by more than x1.2 (gain_ratio_threshold, exposure_ratio_threshold),
+ * the fine search takes two statistics per position, and after a scene change
+ * (> 20 % over five statistics) the new search waits until the focus value is
+ * stable again (< 15 % over four statistics, trigger_algo).
+ *
  * Not Android: no phase detection (the PD data of the GN1 would force the
  * CSIS to 8 bits without the PDP behind it), no face/gyro logic.
  *
@@ -225,6 +231,7 @@ void Af::startSearch(IPAContext &context)
 	direction_ = origin_ < centre_ ? 1 : -1;
 	reversed_ = false;
 	turned_ = false;
+	aeRef_ = false;
 	fvMin_ = 0.0;
 	fvMax_ = 0.0;
 	phase_ = Phase::Coarse;
@@ -239,6 +246,8 @@ void Af::startFine(IPAContext &context)
 	const int span = coarseStep(centre);
 
 	samples_.clear();
+	fineSum_ = 0.0;
+	fineCount_ = 0;
 	phase_ = Phase::Fine;
 	fineEnd_ = std::min(centre + span + fineOver_ * fineStep_, searchMax_);
 	moveTo(context, std::max(centre - span, searchMin_));
@@ -253,7 +262,7 @@ void Af::endSearch(IPAContext &context, int position, int32_t state)
 }
 
 void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
-		 [[maybe_unused]] IPAFrameContext &frameContext,
+		 IPAFrameContext &frameContext,
 		 const SwIspStats *stats, ControlList &metadata)
 {
 	if (!enabled_)
@@ -267,6 +276,25 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 
 	double luma;
 	const double fv = measure(stats, &luma);
+
+	/* A search is only valid at a constant exposure */
+	if (phase_ == Phase::Coarse || phase_ == Phase::Fine) {
+		const double gain = frameContext.sensor.gain * frameContext.sensor.dgain;
+		const double exposure = frameContext.sensor.exposure;
+		if (!aeRef_) {
+			aeRef_ = true;
+			aeGain_ = gain;
+			aeExposure_ = exposure;
+		} else if (gain > gainRatio_ * aeGain_ || gain * gainRatio_ < aeGain_ ||
+			   exposure > exposureRatio_ * aeExposure_ ||
+			   exposure * exposureRatio_ < aeExposure_) {
+			LOG(IPASoftAf, Debug) << "Exposure changed (" << aeExposure_ << " x "
+					      << aeGain_ << " -> " << exposure << " x " << gain
+					      << "), search again";
+			startSearch(context);
+			return;
+		}
+	}
 
 	switch (phase_) {
 	case Phase::Coarse: {
@@ -341,7 +369,12 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 
 	case Phase::Fine: {
 		LOG(IPASoftAf, Debug) << "Fine " << position_ << " FV " << fv;
-		samples_.push_back({ position_, fv });
+		fineSum_ += fv;
+		if (++fineCount_ < fineSamples_)
+			break;
+		samples_.push_back({ position_, fineSum_ / fineCount_ });
+		fineSum_ = 0.0;
+		fineCount_ = 0;
 		const double best = std::max_element(samples_.begin(), samples_.end(),
 						     [](const Sample &a, const Sample &b) {
 							     return a.fv < b.fv;
@@ -380,6 +413,23 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 			LOG(IPASoftAf, Debug) << "Scene changed: FV " << fv << " (focused "
 					      << focusedFv_ << "), level " << luma << " (focused "
 					      << focusedLuma_ << ")";
+			phase_ = Phase::Changed;
+			stable_ = 0;
+			prevFv_ = fv;
+			prevLuma_ = luma;
+		}
+		break;
+
+	case Phase::Changed:
+		if (std::abs(fv - prevFv_) < stableChange_ * prevFv_ &&
+		    std::abs(luma - prevLuma_) < stableChange_ * std::max(prevLuma_, 1.0))
+			stable_++;
+		else
+			stable_ = 0;
+		prevFv_ = fv;
+		prevLuma_ = luma;
+		if (stable_ >= stableFrames_) {
+			LOG(IPASoftAf, Debug) << "Scene stable, search";
 			startSearch(context);
 		}
 		break;
