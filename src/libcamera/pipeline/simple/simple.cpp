@@ -1653,6 +1653,16 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 	} else {
 		ipa::softisp::IPAConfigInfo configInfo;
 		configInfo.sensorControls = data->sensor_->controls();
+		/*
+		 * The sensor info given to the IPA at init time describes the
+		 * sensor mode at that time. Pass the configured one, the crop
+		 * of the mode matters for the lens shading correction.
+		 */
+		ret = data->sensor_->sensorInfo(&configInfo.sensorInfo);
+		if (ret) {
+			LOG(SimplePipeline, Error) << "Failed to get sensor info";
+			return ret;
+		}
 		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
 	}
 }

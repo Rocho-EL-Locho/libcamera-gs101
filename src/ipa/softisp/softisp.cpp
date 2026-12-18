@@ -192,6 +192,7 @@ int IPASoftIsp::init(const IPASettings &settings,
 int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaControls)
 {
 	context_.sensorControls = configInfo.sensorControls;
+	context_.sensorInfo = configInfo.sensorInfo;
 
 	/* Clear the IPA context before the streaming session. */
 	context_.configuration = {};
