@@ -726,9 +726,16 @@ void SwStatsCpu::setupAeGrid()
 
 	/* One entry per 4-pixel group (5 bytes) of the packed line */
 	afZoneX_.resize(blocks);
-	for (unsigned int i = 0; i < blocks; i++)
+	afGroupBegin_ = blocks;
+	afGroupEnd_ = blocks;
+	for (unsigned int i = 0; i < blocks; i++) {
 		afZoneX_[i] = std::min(4 * i * SwIspStats::kAfGridWidth / window_.width,
 				       SwIspStats::kAfGridWidth - 1);
+		if (afZoneX_[i] >= SwIspStats::kAfWindowX0 && afGroupBegin_ == blocks)
+			afGroupBegin_ = i;
+		if (afZoneX_[i] >= SwIspStats::kAfWindowX1 && afGroupEnd_ == blocks)
+			afGroupEnd_ = i;
+	}
 }
 
 void SwStatsCpu::setAeRow(unsigned int y)
@@ -742,9 +749,10 @@ void SwStatsCpu::setAeRow(unsigned int y)
 	thumbRow_ = std::min(y * SwIspStats::kThumbHeight / window_.height,
 			     SwIspStats::kThumbHeight - 1) *
 		    SwIspStats::kThumbWidth;
-	afRow_ = std::min(y * SwIspStats::kAfGridHeight / window_.height,
-			  SwIspStats::kAfGridHeight - 1) *
-		 SwIspStats::kAfGridWidth;
+	const unsigned int afY = std::min(y * SwIspStats::kAfGridHeight / window_.height,
+					  SwIspStats::kAfGridHeight - 1);
+	afRow_ = afY * SwIspStats::kAfGridWidth;
+	afActive_ = afY >= SwIspStats::kAfWindowY0 && afY < SwIspStats::kAfWindowY1;
 }
 
 /*
@@ -761,15 +769,20 @@ void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uin
 	static constexpr float kA1[2] = { -1.3642f, -0.8725f };
 	static constexpr float kA2[2] = { 0.7548f, 0.6809f };
 	static constexpr float kB0[2] = { 0.1226f, 0.3366f };
-	/* Skip the start-up of the filters at the left edge */
-	static constexpr unsigned int kWarmup = 16;
+	/* Start-up of the filters, in groups of two blocks, left of the window */
+	static constexpr unsigned int kWarmupGroups = 8;
 
-	const unsigned int groups = std::min<size_t>(widthInBytes / 5, afZoneX_.size());
+	/* Only the focus window: the filters cost most of the statistics time */
+	if (!afActive_)
+		return;
+
+	const unsigned int groups = std::min<size_t>({ widthInBytes / 5, afZoneX_.size(),
+						       afGroupEnd_ });
+	const unsigned int begin = afGroupBegin_ > kWarmupGroups ? afGroupBegin_ - kWarmupGroups : 0;
 	float x1 = 0.0f, x2 = 0.0f;
 	float y1[2] = {}, y2[2] = {};
-	unsigned int n = 0;
 
-	for (unsigned int i = 0; i < groups; i++) {
+	for (unsigned int i = begin; i < groups; i++) {
 		const uint8_t *p0 = line0 + 5 * i;
 		const uint8_t *p1 = line1 + 5 * i;
 		const unsigned int zone = afRow_ + afZoneX_[i];
@@ -789,7 +802,7 @@ void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uin
 			}
 			x2 = x1;
 			x1 = x;
-			if (++n > kWarmup) {
+			if (i >= afGroupBegin_) {
 				stats.afSharp[zone] += static_cast<uint64_t>(e);
 				stats.afCount[zone]++;
 			}
