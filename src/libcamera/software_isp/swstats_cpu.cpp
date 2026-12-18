@@ -465,7 +465,15 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 		sharedStats_->sum_ >>= sumShift_;
 	}
 
-	sharedStats_->valid = valid;
+	/*
+	 * Only ever set the flag: a frame without statistics must not clear
+	 * it before the IPA has consumed the previous statistics. The IPA
+	 * handles statsReady asynchronously; with the GPU debayer the next
+	 * frame finished first and the AGC never saw valid statistics. The
+	 * IPA checks the frame number itself.
+	 */
+	if (valid)
+		sharedStats_->valid = true;
 	statsReady.emit(frame, bufferId);
 }
 
