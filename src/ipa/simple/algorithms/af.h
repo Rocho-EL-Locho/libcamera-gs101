@@ -46,6 +46,7 @@ private:
 	int coarseStep(int position) const;
 	void startSearch(IPAContext &context);
 	void startFine(IPAContext &context);
+	void endSearch(IPAContext &context, int position, int32_t state);
 	void moveTo(IPAContext &context, int position);
 	int32_t dac(int position) const;
 	float dioptres(int position) const;
@@ -60,6 +61,7 @@ private:
 	int range_ = 324;
 	int macroLogical_ = 14;
 	int infinityLogical_ = 296;
+	int hyperfocalLogical_ = 291;		/* fail position */
 	float macroDistance_ = 0.105f;		/* metres at macroLogical_ */
 	int searchMin_ = 30;
 	int searchMax_ = 310;
@@ -70,6 +72,7 @@ private:
 	double fallRatio_ = 0.995;
 	double stop2_ = 0.90;			/* two points below this of the peak */
 	double stop3_ = 0.85;			/* three points below this */
+	double flatRatio_ = 1.18;		/* max/min below this: no peak */
 	int fineStep_ = 4;
 	int fineOver_ = 3;
 	double fineDrop_ = 0.04;
@@ -85,9 +88,12 @@ private:
 	std::vector<Sample> samples_;
 	int position_ = 0;
 	int direction_ = 1;
-	bool reversed_ = false;
+	bool reversed_ = false;		/* direction decided against */
+	bool turned_ = false;		/* turned at the first end */
 	int origin_ = 0;
 	int fineEnd_ = 0;
+	double fvMin_ = 0.0;
+	double fvMax_ = 0.0;
 	double focusedFv_ = 0.0;
 	double focusedLuma_ = 0.0;
 	unsigned int changed_ = 0;
