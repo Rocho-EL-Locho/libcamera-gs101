@@ -92,6 +92,19 @@ struct SwIspStats {
 	std::array<std::array<uint16_t, kThumbWidth * kThumbHeight>, 3> thumbSum;
 	std::array<uint8_t, kThumbWidth * kThumbHeight> thumbCount;
 	/**
+	 * \brief Size of the contrast (focus) statistics grid
+	 */
+	static constexpr unsigned int kAfGridWidth = 16;
+	static constexpr unsigned int kAfGridHeight = 12;
+	static constexpr unsigned int kAfZones = kAfGridWidth * kAfGridHeight;
+	/**
+	 * \brief Contrast per zone: sums of the squared differences of
+	 * same-colour neighbours (two pixels apart, 8 bit) on the sampled lines
+	 * at full horizontal resolution, and their counts. Valid with aeValid.
+	 */
+	std::array<uint64_t, kAfZones> afSharp;
+	std::array<uint32_t, kAfZones> afCount;
+	/**
 	 * \brief True if the exposure grid and the downscaled image are valid
 	 */
 	bool aeValid;

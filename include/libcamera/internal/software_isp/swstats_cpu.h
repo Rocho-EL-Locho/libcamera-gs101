@@ -112,6 +112,7 @@ private:
 	void accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
 			  unsigned int gr, unsigned int gb, unsigned int b);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
+	void accumulateAf(SwIspStats &stats, const uint8_t *line, unsigned int widthInBytes);
 
 	processFrameFn processFrame_;
 
@@ -138,6 +139,9 @@ private:
 	std::vector<uint16_t> thumbX_;
 	unsigned int aeZoneRow_ = 0;
 	unsigned int thumbRow_ = 0;
+	/* Contrast grid column per 4-pixel group, row offset per line */
+	std::vector<uint16_t> afZoneX_;
+	unsigned int afRow_ = 0;
 
 	std::vector<SwIspStats> stats_;
 	SharedMemObject<SwIspStats> sharedStats_;

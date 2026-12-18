@@ -313,6 +313,11 @@ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
 		SWSTATS_ACCUMULATE_LINE_STATS(1)
 	}
 
+	if (aeGrid_) {
+		accumulateAf(stats, src0, widthInBytes);
+		accumulateAf(stats, src1, widthInBytes);
+	}
+
 	SWSTATS_FINISH_LINE_STATS()
 }
 
@@ -339,6 +344,11 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
 		g = (g + g2) / 2;
 		/* Data is already 8 bits, divide by 1 */
 		SWSTATS_ACCUMULATE_LINE_STATS(1)
+	}
+
+	if (aeGrid_) {
+		accumulateAf(stats, src0, widthInBytes);
+		accumulateAf(stats, src1, widthInBytes);
 	}
 
 	SWSTATS_FINISH_LINE_STATS()
@@ -452,6 +462,8 @@ void SwStatsCpu::startFrame(uint32_t frame)
 			for (auto &plane : s.thumbSum)
 				plane.fill(0);
 			s.thumbCount.fill(0);
+			s.afSharp.fill(0);
+			s.afCount.fill(0);
 		}
 	}
 }
@@ -487,6 +499,8 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 			sharedStats_->aeSatCount = first.aeSatCount;
 			sharedStats_->thumbSum = first.thumbSum;
 			sharedStats_->thumbCount = first.thumbCount;
+			sharedStats_->afSharp = first.afSharp;
+			sharedStats_->afCount = first.afCount;
 			for (size_t i = 1; i < stats_.size(); i++) {
 				const SwIspStats &s = stats_[i];
 				for (unsigned int c = 0; c < 4; c++) {
@@ -496,6 +510,10 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 						sharedStats_->aeSatSum[c][z] += s.aeSatSum[c][z];
 						sharedStats_->aeSatCount[c][z] += s.aeSatCount[c][z];
 					}
+				}
+				for (unsigned int z = 0; z < SwIspStats::kAfZones; z++) {
+					sharedStats_->afSharp[z] += s.afSharp[z];
+					sharedStats_->afCount[z] += s.afCount[z];
 				}
 				for (unsigned int t = 0; t < s.thumbCount.size(); t++) {
 					for (unsigned int c = 0; c < 3; c++)
@@ -695,6 +713,7 @@ void SwStatsCpu::setupAeGrid()
 {
 	aeZoneX_.clear();
 	thumbX_.clear();
+	afZoneX_.clear();
 	if (!aeGrid_ || !window_.width || !window_.height)
 		return;
 
@@ -707,6 +726,12 @@ void SwStatsCpu::setupAeGrid()
 		thumbX_[i] = std::min(4 * i * SwIspStats::kThumbWidth / window_.width,
 				      SwIspStats::kThumbWidth - 1);
 	}
+
+	/* One entry per 4-pixel group (5 bytes) of the packed line */
+	afZoneX_.resize(blocks);
+	for (unsigned int i = 0; i < blocks; i++)
+		afZoneX_[i] = std::min(4 * i * SwIspStats::kAfGridWidth / window_.width,
+				       SwIspStats::kAfGridWidth - 1);
 }
 
 void SwStatsCpu::setAeRow(unsigned int y)
@@ -720,6 +745,31 @@ void SwStatsCpu::setAeRow(unsigned int y)
 	thumbRow_ = std::min(y * SwIspStats::kThumbHeight / window_.height,
 			     SwIspStats::kThumbHeight - 1) *
 		    SwIspStats::kThumbWidth;
+	afRow_ = std::min(y * SwIspStats::kAfGridHeight / window_.height,
+			  SwIspStats::kAfGridHeight - 1) *
+		 SwIspStats::kAfGridWidth;
+}
+
+/*
+ * Contrast of one packed 10-bit line (MSB bytes, 8 bit): squared differences
+ * of the same-colour neighbours two pixels apart, summed per grid zone. Like
+ * the contrast AF statistics of a hardware ISP, at full resolution.
+ */
+void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line, unsigned int widthInBytes)
+{
+	const unsigned int groups = std::min<size_t>(widthInBytes / 5, afZoneX_.size());
+
+	for (unsigned int i = 0; i + 1 < groups; i++) {
+		const uint8_t *p = line + 5 * i;
+		const int d0 = p[0] - p[2];
+		const int d1 = p[1] - p[3];
+		const int d2 = p[2] - p[5];
+		const int d3 = p[3] - p[6];
+		const unsigned int zone = afRow_ + afZoneX_[i];
+
+		stats.afSharp[zone] += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
+		stats.afCount[zone] += 4;
+	}
 }
 
 void SwStatsCpu::accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
