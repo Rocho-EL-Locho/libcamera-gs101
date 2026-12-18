@@ -40,11 +40,12 @@ public:
 
 	/*
 	 * The combination of pipeline + sensor delays means that
-	 * exposure changes can take up to 3 frames to get applied,
-	 * Run stats once every 4 frames to ensure any previous
-	 * exposure changes have been applied.
+	 * exposure changes can take up to 3 frames to get applied.
+	 * The IPA gets the sensor controls each frame was taken with, so
+	 * run stats every second frame like Google's gAF, which skips one
+	 * frame after each lens move (lens_move_frame_skip, local).
 	 */
-	static constexpr uint32_t kStatPerNumFrames = 4;
+	static constexpr uint32_t kStatPerNumFrames = 2;
 
 	bool isValid() const { return sharedStats_.fd().isValid(); }
 

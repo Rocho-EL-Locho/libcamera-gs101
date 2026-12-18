@@ -379,7 +379,7 @@ void IPASoftSimple::processStats(const uint32_t frame,
 	 * Statistics are gathered every kStatPerNumFrames frames
 	 * (SwStatsCpu); the shared flag stays set, so decide by frame number.
 	 */
-	static constexpr uint32_t kStatPerNumFrames = 4;
+	static constexpr uint32_t kStatPerNumFrames = 2;
 	/*
 	 * Snapshot of the shared statistics. It is large (exposure grid and
 	 * downscaled image), so it lives in the IPA object rather than on the

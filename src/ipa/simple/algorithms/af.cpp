@@ -27,9 +27,10 @@
  * Not Android: no phase detection (the PD data of the GN1 would force the
  * CSIS to 8 bits without the PDP behind it), no face/gyro logic.
  *
- * The statistics come every fourth frame. The lens moves right after a
- * statistics frame and has three frames (about 200 ms, gAF settle times
- * 18..53 ms) to settle before the next one.
+ * The statistics come every second frame. The lens moves right after a
+ * statistics frame and has one frame (about 33 ms, gAF settle times
+ * 18..53 ms) to settle before the next one, like gAF's
+ * lens_move_frame_skip 1.
  */
 
 #include "af.h"
