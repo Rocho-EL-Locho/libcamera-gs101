@@ -44,44 +44,25 @@ namespace libcamera {
  */
 
 /**
- * \var DebayerParams::kLscGridSize
- * \brief Number of lens shading grid areas in one direction
+ * \var DebayerParams::kLscGridWidth
+ * \brief Number of lens shading grid nodes in the horizontal direction
  */
 
 /**
- * \var DebayerParams::kLscValuesPerCell
- * \brief Number of pixel values per each of the lens shading grid areas
+ * \var DebayerParams::kLscGridHeight
+ * \brief Number of lens shading grid nodes in the vertical direction
  */
 
 /**
- * \var DebayerParams::kLscBytesPerCell
- * \brief Number of bytes per each of the lens shading grid areas
+ * \var DebayerParams::lscSequence
+ * \brief Changes whenever \a lscGains change, 0 means no lens shading correction
  */
 
 /**
- * \typedef DebayerParams::LscLookupTable
- * \brief Lookup table for lens shading correction
+ * \var DebayerParams::lscGains
+ * \brief Lens shading gains on a grid over the sensor output frame
  *
- * It's an array of values to be later used as a texture.
- * The values are in row - column - RGB order.
- */
-
-/**
- * \var DebayerParams::lscLut
- * \brief Lens shading lookup table
- */
-
-/**
- * \var DebayerParams::identityLscLut
- * \brief Lens shading lookup table of identity mapping
- *
- * This table can be used to initialise the lens shading lookup table or to
- * not apply any real lens shading correction.
- */
-
-/**
- * \var DebayerParams::lscLutVersion
- * \brief Incremented on each \a lscLut change
+ * The outer nodes lie on the frame edges, row by row from the top left.
  */
 
 /**

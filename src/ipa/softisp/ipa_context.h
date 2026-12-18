@@ -22,7 +22,6 @@
 #include <libipa/camera_sensor_helper.h>
 #include <libipa/ccm.h>
 #include <libipa/fc_queue.h>
-#include "libipa/lsc.h"
 
 #include "core_ipa_interface.h"
 
@@ -57,7 +56,6 @@ struct IPAActiveState {
 		std::optional<float> saturation;
 	} knobs;
 
-	ipa::lsc::ActiveState lsc;
 };
 
 struct IPAFrameContext : public FrameContext {
@@ -73,7 +71,6 @@ struct IPAFrameContext : public FrameContext {
 	float gamma;
 	std::optional<float> contrast;
 	std::optional<float> saturation;
-	ipa::lsc::FrameContext lsc;
 };
 
 struct IPAContext {
@@ -91,7 +88,6 @@ struct IPAContext {
 	ControlInfoMap::Map ctrlMap;
 	bool ccmEnabled = false;
 	bool lscEnabled = false;
-	ipa::lsc::ActiveState lsc;
 };
 
 } /* namespace ipa::softisp */

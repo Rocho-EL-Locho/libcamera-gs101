@@ -69,6 +69,7 @@ private:
 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
 	int getShaderVariableLocations();
 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
+	void updateLensShading(const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -85,10 +86,8 @@ private:
 	unsigned int inputBufferCount_;
 	unsigned int outputBufferCount_;
 
-	/* LSC lookup table */
+	/* Lens shading correction requested by the IPA (the grid comes in the params) */
 	bool lscEnabled_;
-	std::optional<eGLImage> eglImageLscLookup_;
-	std::optional<uint64_t> lscLutVersion_;
 
 	/* Shader parameters */
 	float firstRed_x_;
@@ -107,9 +106,6 @@ private:
 	/* Per-frame AWB gains */
 	GLint awbUniformDataIn_;
 
-	/* Lens shading correction */
-	GLint textureUniformLsc_;
-
 	/* Represent per-frame CCM as a uniform vector of floats 3 x 3 */
 	GLint ccmUniformDataIn_;
 
@@ -121,6 +117,15 @@ private:
 
 	/* Contrast */
 	GLint contrastExpUniformDataIn_;
+
+	/* Lens shading correction grid, texture unit 2 */
+	GLint lscUniformDataIn_;
+	GLint lscGridUniform_;
+	GLint lscScaleUniform_;
+	std::unique_ptr<eGLImage> lscImage_;
+	uint32_t lscSequence_ = 0;
+	GLfloat lscGrid_[2] = { 1.0f, 1.0f };
+	GLfloat lscScale_ = 1.0f;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

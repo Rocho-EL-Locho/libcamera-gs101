@@ -70,10 +70,9 @@ uniform mat3 ccm;
 uniform vec3 blacklevel;
 uniform float gamma;
 uniform float contrastExp;
-
-#if defined(APPLY_LSC)
-uniform sampler2D lsc_tex;
-#endif
+uniform sampler2D tex_lsc;
+uniform vec2 lsc_grid;
+uniform float lsc_scale;
 
 #if defined (QUAD_BAYER)
 vec2 quad_cell(vec2 pixel)
@@ -281,13 +280,12 @@ void main(void)
 	 */
 	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
 
-#if defined(APPLY_LSC)
-        /* Multiple by 4.0 for UQ<2, 6> -> float conversion:
-         * texture2D(...) = original_float * 2^6 (quantization) * 1/2^8 (texture byte to float)
-         * => original_float = texture2D(...) / 2^6 * 2^8 = texture2D(...) * 2^2
-         */
-        rgb = rgb * (texture2D(lsc_tex, textureOut).rgb * 4.0);
-#endif
+	/*
+	 * Lens shading correction: the grid nodes lie on the frame edges, the
+	 * texture interpolates linearly between them.
+	 */
+	vec2 lsc_pos = (center_pixel + 0.5) / tex_size;
+	rgb *= texture2D(tex_lsc, (lsc_pos * (lsc_grid - 1.0) + 0.5) / lsc_grid).rgb * lsc_scale;
 
 	/* Apply AWB gains, and saturate each channel at sensor range */
 	rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));

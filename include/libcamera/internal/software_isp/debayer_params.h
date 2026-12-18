@@ -27,29 +27,16 @@ struct DebayerParams {
 	float contrastExp = 1.0;
 	RGB<double> gains = RGB<double>({ 1.0, 1.0, 1.0 });
 
-	/**
-	 * To prevent OpenGL alignment issues, the number of bytes in each row
-	 * must be a multiple of 4 (the initial value of GL_UNPACK_ALIGNMENT)
-	 * and lscLut is also aligned to 4 bytes.
-	 **/
-	static constexpr unsigned int kLscGridSize = 17;
-	static constexpr unsigned int kLscValuesPerCell = 4;
-	static constexpr unsigned int kLscBytesPerCell =
-		kLscValuesPerCell * sizeof(uint8_t);
-	using LscLookupTable =
-		std::array<uint8_t, kLscGridSize * kLscGridSize * kLscValuesPerCell>;
-	static constexpr auto identityLscLut = [] {
-		LscLookupTable lut = {};
-		/* lut.fill(64) could be used, but it fails with older gcc versions */
-		for (size_t i = 0; kLscValuesPerCell * i < lut.size(); i++) {
-			lut[i * kLscValuesPerCell + 0] = 64; /* == UQ<2, 6>(1.0f).quantized() */
-			lut[i * kLscValuesPerCell + 1] = 64;
-			lut[i * kLscValuesPerCell + 2] = 64;
-		}
-		return lut;
-	}();
-	alignas(4) LscLookupTable lscLut = identityLscLut;
-	uint64_t lscLutVersion = 0;
+	/*
+	 * Lens shading correction: gains on a grid over the sensor output
+	 * frame, the outer nodes lie on the frame edges. The GPU debayer
+	 * uploads the grid again whenever lscSequence changes; 0 means no
+	 * correction.
+	 */
+	static constexpr unsigned int kLscGridWidth = 33;
+	static constexpr unsigned int kLscGridHeight = 25;
+	uint32_t lscSequence = 0;
+	std::array<RGB<float>, kLscGridWidth * kLscGridHeight> lscGains;
 };
 
 } /* namespace libcamera */

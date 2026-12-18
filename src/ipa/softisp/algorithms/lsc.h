@@ -5,13 +5,11 @@
 
 #pragma once
 
-#include <libipa/interpolator.h>
+#include <vector>
 
-#include "libipa/fixedpoint.h"
-#include "libipa/lsc.h"
+#include <libcamera/geometry.h>
 
 #include "algorithm.h"
-#include "ipa_context.h"
 
 namespace libcamera {
 
@@ -24,26 +22,34 @@ public:
 	~Lsc() = default;
 
 	int init(IPAContext &context, const ValueNode &tuningData) override;
-	int configure(IPAContext &context,
-		      const IPAConfigInfo &configInfo) override;
-	void queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t frame,
-			  IPAFrameContext &frameContext, const ControlList &controls) override;
+	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
 	void prepare(IPAContext &context,
 		     const uint32_t frame,
 		     IPAFrameContext &frameContext,
 		     DebayerParams *params) override;
-	void process([[maybe_unused]] IPAContext &context,
-		     [[maybe_unused]] const uint32_t frame,
-		     IPAFrameContext &frameContext,
-		     [[maybe_unused]] const SwIspStats *stats,
-		     ControlList &metadata) override;
 
 private:
-	LscAlgorithm<UQ<2, 6>> lscAlgo_;
+	struct Table {
+		unsigned int ct;
+		std::vector<RGB<float>> gains;
+	};
 
-	std::vector<double> gridPos_;
+	static RGB<float> sample(const Table &table, const Size &grid,
+				 double x, double y);
 
-	unsigned int lastAppliedCt_ = 0;
+	/* Tables over the full pixel array, sorted by colour temperature */
+	Size grid_;
+	std::vector<Table> tables_;
+	/* The same tables resampled to the grid over the sensor output frame */
+	std::vector<Table> frameTables_;
+
+	double gainFadeStart_;
+	double gainFadeEnd_;
+
+	bool update_ = true;
+	unsigned int lastCt_ = 0;
+	float lastStrength_ = 0.0f;
+	uint32_t sequence_ = 0;
 };
 
 } /* namespace ipa::softisp::algorithms */
