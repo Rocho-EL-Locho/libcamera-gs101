@@ -117,7 +117,18 @@ double Af::measure(const SwIspStats *stats, double *luma) const
 		}
 	}
 
-	*luma = stats->sumCount_ ? static_cast<double>(stats->sum_.g()) / stats->sumCount_ : 0.0;
+	/* Mean green level (8 bit) of the same window in the downscaled image */
+	uint64_t gSum = 0, gCount = 0;
+	for (unsigned int y = kWinY0 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight;
+	     y < kWinY1 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight; y++) {
+		for (unsigned int x = kWinX0 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth;
+		     x < kWinX1 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth; x++) {
+			const unsigned int t = y * SwIspStats::kThumbWidth + x;
+			gSum += stats->thumbSum[1][t];
+			gCount += stats->thumbCount[t];
+		}
+	}
+	*luma = gCount ? static_cast<double>(gSum) / gCount : 0.0;
 	if (!count)
 		return 0.0;
 
@@ -237,7 +248,7 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 			focusedContrast_ = contrast;
 			focusedLuma_ = luma;
 			LOG(IPASoftAf, Debug) << "Focused at " << position_
-					      << ", contrast " << contrast;
+					      << ", contrast " << contrast << ", level " << luma;
 			break;
 		}
 		if (mode_ != controls::AfModeContinuous)
@@ -247,8 +258,12 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 			changed_++;
 		else
 			changed_ = 0;
-		if (changed_ >= rescanFrames_)
+		if (changed_ >= rescanFrames_) {
+			LOG(IPASoftAf, Debug) << "Scene changed: contrast " << contrast << " (focused "
+					      << focusedContrast_ << "), level " << luma << " (focused "
+					      << focusedLuma_ << ")";
 			startScan(context);
+		}
 		break;
 
 	case Phase::Idle:
