@@ -10,6 +10,7 @@
 
 #pragma once
 
+#include <array>
 #include <stdint.h>
 
 #include "libcamera/internal/matrix.h"
@@ -25,6 +26,17 @@ struct DebayerParams {
 	float gamma = 1.0;
 	float contrastExp = 1.0;
 	RGB<float> gains = RGB<float>({ 1.0, 1.0, 1.0 });
+
+	/*
+	 * Lens shading correction: gains on a grid over the sensor output
+	 * frame, the outer nodes lie on the frame edges. The GPU debayer
+	 * uploads the grid again whenever lscSequence changes; 0 means no
+	 * correction.
+	 */
+	static constexpr unsigned int kLscGridWidth = 33;
+	static constexpr unsigned int kLscGridHeight = 25;
+	uint32_t lscSequence = 0;
+	std::array<RGB<float>, kLscGridWidth * kLscGridHeight> lscGains;
 };
 
 } /* namespace libcamera */

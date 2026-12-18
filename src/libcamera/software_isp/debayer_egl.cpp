@@ -11,6 +11,7 @@
 
 #include <algorithm>
 #include <assert.h>
+#include <cmath>
 #include <memory>
 #include <stdlib.h>
 #include <string>
@@ -124,6 +125,9 @@ int DebayerEGL::getShaderVariableLocations(void)
 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
+	lscUniformDataIn_ = glGetUniformLocation(programId_, "tex_lsc");
+	lscGridUniform_ = glGetUniformLocation(programId_, "lsc_grid");
+	lscScaleUniform_ = glGetUniformLocation(programId_, "lsc_scale");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
@@ -533,7 +537,64 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	glUniform1f(contrastExpUniformDataIn_, params.contrastExp);
 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
 
+	/*
+	 * Lens shading correction
+	 */
+	updateLensShading(params);
+	glUniform1i(lscUniformDataIn_, lscImage_->texture_unit_uniform_id_);
+	glUniform2fv(lscGridUniform_, 1, lscGrid_);
+	glUniform1f(lscScaleUniform_, lscScale_);
+
 	return;
+}
+
+void DebayerEGL::updateLensShading(const DebayerParams &params)
+{
+	if (lscImage_ && params.lscSequence == lscSequence_)
+		return;
+
+	lscSequence_ = params.lscSequence;
+
+	/*
+	 * Without a correction a single white texel gives the gain 1.0. The
+	 * grid is stored as 8 bit per channel relative to its largest gain,
+	 * the GPU interpolates linearly between the nodes.
+	 */
+	unsigned int width = 1;
+	unsigned int height = 1;
+	float scale = 1.0f;
+	std::vector<uint8_t> texels(4, 255);
+
+	if (lscSequence_) {
+		width = DebayerParams::kLscGridWidth;
+		height = DebayerParams::kLscGridHeight;
+		scale = 0.0f;
+		for (const RGB<float> &gains : params.lscGains)
+			scale = std::max({ scale, gains.r(), gains.g(), gains.b() });
+
+		texels.resize(width * height * 4);
+		for (unsigned int i = 0; i < width * height; i++) {
+			const RGB<float> &gains = params.lscGains[i];
+			for (unsigned int c = 0; c < 3; c++)
+				texels[i * 4 + c] = std::clamp<int>(std::lround(gains[c] / scale * 255.0f), 0, 255);
+			texels[i * 4 + 3] = 255;
+		}
+	}
+
+	if (!lscImage_ || lscImage_->width_ != width || lscImage_->height_ != height)
+		lscImage_ = std::make_unique<eGLImage>(GL_RGBA, width, height, width * 4,
+						       GL_TEXTURE2, 2);
+
+	egl_.createTexture2D(*lscImage_, texels.data());
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+	lscGrid_[0] = width;
+	lscGrid_[1] = height;
+	lscScale_ = scale;
+
+	LOG(Debayer, Debug) << "Lens shading grid " << width << "x" << height
+			    << ", sequence " << lscSequence_ << ", max gain " << scale;
 }
 
 eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
@@ -729,6 +790,7 @@ void DebayerEGL::stop()
 {
 	eglImageOutCache_.clear();
 	eglImageInCache_.clear();
+	lscImage_.reset();
 
 	if (programId_)
 		glDeleteProgram(programId_);

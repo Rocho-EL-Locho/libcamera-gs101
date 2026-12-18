@@ -69,6 +69,7 @@ private:
 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
 	int getShaderVariableLocations();
 	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
+	void updateLensShading(const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -113,6 +114,15 @@ private:
 
 	/* Contrast */
 	GLint contrastExpUniformDataIn_;
+
+	/* Lens shading correction grid, texture unit 2 */
+	GLint lscUniformDataIn_;
+	GLint lscGridUniform_;
+	GLint lscScaleUniform_;
+	std::unique_ptr<eGLImage> lscImage_;
+	uint32_t lscSequence_ = 0;
+	GLfloat lscGrid_[2] = { 1.0f, 1.0f };
+	GLfloat lscScale_ = 1.0f;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

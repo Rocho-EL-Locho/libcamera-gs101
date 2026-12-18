@@ -29,6 +29,10 @@ uniform mat3            ccm;
 uniform vec3            blacklevel;
 uniform float           gamma;
 uniform float           contrastExp;
+varying vec2            lscPos;
+uniform sampler2D       tex_lsc;
+uniform vec2            lsc_grid;
+uniform float           lsc_scale;
 
 float apply_contrast(float value)
 {
@@ -134,6 +138,12 @@ void main(void) {
      * reworked into a single multiplication.
      */
     rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+
+    /*
+     * Lens shading correction: the grid nodes lie on the frame edges, the
+     * texture interpolates linearly between them.
+     */
+    rgb *= texture2D(tex_lsc, (lscPos * (lsc_grid - 1.0) + 0.5) / lsc_grid).rgb * lsc_scale;
 
     /* Apply AWB gains, and saturate each channel at sensor range */
     rgb = clamp(rgb * awb, vec3(0.0), vec3(1.0));

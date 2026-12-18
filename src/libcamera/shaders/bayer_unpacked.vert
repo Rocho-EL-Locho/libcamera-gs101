@@ -40,11 +40,15 @@ varying vec4            xCoord;
 /** of the adjacent pixels.*/
 varying vec4            yCoord;
 
+/** Position in the frame on the range [0, 1] for the lens shading grid */
+varying vec2            lscPos;
+
 uniform float stride_factor;
 
 void main(void) {
     center.xy = vec2(textureIn.x * stride_factor, textureIn.y);
     center.zw = textureIn * tex_size + tex_bayer_first_red;
+    lscPos = textureIn;
 
     xCoord = center.x + vec4(-2.0 * tex_step.x,
                              -tex_step.x, tex_step.x, 2.0 * tex_step.x);
