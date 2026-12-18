@@ -219,6 +219,23 @@ int IPASoftSimple::configure(const IPAConfigInfo &configInfo)
 
 	context_.configuration.agc.lineDuration =
 		context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
+
+	/*
+	 * With vertical blanking control the AGC can make the frames longer in
+	 * the dark. The sensor keeps the exposure a margin below the frame
+	 * length; derive it from the limits of the configured mode.
+	 */
+	const auto vblankInfo = sensorInfoMap_.find(V4L2_CID_VBLANK);
+	if (vblankInfo != sensorInfoMap_.end()) {
+		int32_t vblank = vblankInfo->second.def().get<int32_t>();
+		context_.configuration.agc.vblankDefault = vblank;
+		context_.configuration.agc.vblankMax = vblankInfo->second.max().get<int32_t>();
+		context_.configuration.agc.frameLengthDefault =
+			context_.sensorInfo.outputSize.height + vblank;
+		context_.configuration.agc.exposureMargin =
+			context_.configuration.agc.frameLengthDefault -
+			exposureInfo.max().get<int32_t>();
+	}
 	context_.configuration.agc.exposureMin = exposureInfo.min().get<int32_t>();
 	context_.configuration.agc.exposureMax = exposureInfo.max().get<int32_t>();
 	if (!context_.configuration.agc.exposureMin) {
@@ -322,6 +339,10 @@ void IPASoftSimple::processStats(const uint32_t frame,
 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
 	frameContext.sensor.gain = camHelper_ ? camHelper_->gain(again) : again;
+	if (context_.configuration.agc.vblankDefault)
+		frameContext.sensor.vblank = sensorControls.contains(V4L2_CID_VBLANK)
+						     ? sensorControls.get(V4L2_CID_VBLANK).get<int32_t>()
+						     : *context_.configuration.agc.vblankDefault;
 
 	/*
 	 * Statistics are gathered every kStatPerNumFrames frames
@@ -349,6 +370,8 @@ void IPASoftSimple::processStats(const uint32_t frame,
 	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
 		  static_cast<int32_t>(camHelper_ ? camHelper_->gainCode(againNew) : againNew));
+	if (context_.configuration.agc.vblankDefault)
+		ctrls.set(V4L2_CID_VBLANK, frameContext.sensor.vblank);
 
 	setSensorControls.emit(ctrls);
 }

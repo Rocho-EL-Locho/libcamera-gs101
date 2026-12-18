@@ -571,6 +571,12 @@ SimpleCameraData::SimpleCameraData(SimplePipelineHandler *pipe,
 		{ V4L2_CID_ANALOGUE_GAIN, { delays.gainDelay, false } },
 		{ V4L2_CID_EXPOSURE, { delays.exposureDelay, false } },
 	};
+	/*
+	 * The vertical blanking sets the frame length and with it the exposure
+	 * limit: write it ahead of the exposure.
+	 */
+	if (sensor_->controls().count(V4L2_CID_VBLANK))
+		params[V4L2_CID_VBLANK] = { delays.vblankDelay, true };
 	delayedCtrls_ = std::make_unique<DelayedControls>(sensor_->device(), params);
 
 	LOG(SimplePipeline, Debug)
@@ -1054,6 +1060,15 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls)
 	 * Both problems should be fixed.
 	 */
 	if (!frameStartEmitter_) {
+		/*
+		 * The exposure is checked against the limit of the current
+		 * frame length: write a new vertical blanking on its own first.
+		 */
+		if (sensorControls.contains(V4L2_CID_VBLANK)) {
+			ControlList vblank(sensor_->controls());
+			vblank.set(V4L2_CID_VBLANK, sensorControls.get(V4L2_CID_VBLANK));
+			sensor_->setControls(&vblank);
+		}
 		ControlList ctrls(sensorControls);
 		sensor_->setControls(&ctrls);
 	}

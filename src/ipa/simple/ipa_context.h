@@ -29,6 +29,15 @@ struct IPASessionConfiguration {
 		int32_t exposureMin, exposureMax;
 		double againMin, againMax, again10, againMinStep;
 		utils::Duration lineDuration;
+		/*
+		 * Frame length in lines (output height + vertical blanking)
+		 * of the sensor mode, the exposure stays exposureMargin lines
+		 * below it. vblank is only set if the sensor has the control.
+		 */
+		std::optional<int32_t> vblankDefault;
+		int32_t vblankMax;
+		int32_t frameLengthDefault;
+		int32_t exposureMargin;
 	} agc;
 	struct {
 		std::optional<uint8_t> level;
@@ -39,6 +48,7 @@ struct IPAActiveState {
 	struct {
 		int32_t exposure;
 		double again;
+		int32_t vblank;
 		bool valid;
 	} agc;
 
@@ -69,6 +79,7 @@ struct IPAFrameContext : public FrameContext {
 	struct {
 		int32_t exposure;
 		double gain;
+		int32_t vblank;
 	} sensor;
 
 	RGB<float> gains;
