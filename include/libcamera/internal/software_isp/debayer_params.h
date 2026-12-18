@@ -73,6 +73,17 @@ struct DebayerParams {
 	static constexpr unsigned int kLtmGridDepth = 8;
 	uint32_t ltmSequence = 0;
 	std::array<float, kLtmGridWidth * kLtmGridHeight * kLtmGridDepth * 2> ltmGrid;
+
+	/*
+	 * Noise reduction on the raw Bayer data before the debayering: the
+	 * noise variance per normalised level v (after the black level) is
+	 * denoiseSlope * v + denoiseOffset, already scaled by the strength;
+	 * red and blue use denoiseRbScale times that variance. A slope of 0
+	 * turns the noise reduction off.
+	 */
+	float denoiseSlope = 0.0f;
+	float denoiseOffset = 0.0f;
+	float denoiseRbScale = 1.0f;
 };
 
 } /* namespace libcamera */

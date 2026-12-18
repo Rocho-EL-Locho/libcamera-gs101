@@ -1,0 +1,43 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/*
+ * Noise reduction on the raw Bayer data
+ */
+
+#pragma once
+
+#include <vector>
+
+#include "algorithm.h"
+
+namespace libcamera {
+
+namespace ipa::softisp::algorithms {
+
+class Denoise : public Algorithm
+{
+public:
+	Denoise() = default;
+	~Denoise() = default;
+
+	int init(IPAContext &context, const ValueNode &tuningData) override;
+	void prepare(IPAContext &context,
+		     const uint32_t frame,
+		     IPAFrameContext &frameContext,
+		     DebayerParams *params) override;
+
+private:
+	double strength(double gain) const;
+
+	/* sigma^2 = shot * gain * v + read * gain^2 + floor */
+	double shot_;
+	double read_;
+	double floor_;
+
+	std::vector<double> gains_;
+	std::vector<double> strengths_;
+	double rbFactor_;
+};
+
+} /* namespace ipa::softisp::algorithms */
+
+} /* namespace libcamera */
