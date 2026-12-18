@@ -7,6 +7,7 @@
 
 #include "awb.h"
 
+#include <numeric>
 #include <stdint.h>
 
 #include <libcamera/base/log.h>
@@ -127,6 +128,15 @@ SoftIspAwbStats Awb::calculateRgbMeans(IPAContext &context,
 	 * triggered by severe over-exposure.
 	 */
 	if (!nPixels)
+		return {};
+
+	/*
+	 * If hardly any block is left, the scene is mostly clipped: keep the
+	 * previous gains instead of balancing on a few pixels.
+	 */
+	const uint64_t nSampled = std::accumulate(stats->yHistogram.begin(),
+						  stats->yHistogram.end(), uint64_t(0));
+	if (nPixels < nSampled / 16)
 		return {};
 
 	/*

@@ -169,12 +169,13 @@ SwStatsCpu::SwStatsCpu(const CameraManager &cm, bool quadBayer)
 }
 
 /*
- * Hardcode the AWB stats saturation threshold to 95% of the maximum value.
- *
- * \todo Investigate if this should be made dynamic, based on sensor
- * (non-)linearity and noise level.
+ * Blocks with a channel at or above this level (in 8-bit units) are left out
+ * of the colour sums: clipped pixels read as grey and pull the grey-world AWB
+ * gains towards 1.0, so a light source in view turned the whole image green
+ * (Pixel 6 front camera). 240 instead of 95% of the range also leaves out the
+ * non-linear range just below the clipping point of these sensors.
  */
-static constexpr unsigned int kSaturationThreshold = 0.95 * 256;
+static constexpr unsigned int kSaturationThreshold = 240;
 
 static constexpr unsigned int kRedYMul = 77; /* 0.299 * 256 */
 static constexpr unsigned int kGreenYMul = 150; /* 0.587 * 256 */
