@@ -697,6 +697,13 @@ void SwStatsCpu::setWindow(const Rectangle &window)
 	window_.width &= ~(patternSize_.width - 1);
 	window_.height &= ~(patternSize_.height - 1);
 
+	/*
+	 * Large sensors (the 12.5 MP GN1): every fourth line pair is plenty
+	 * for the grids and halves the CPU time (local).
+	 */
+	if (aeGrid_)
+		ySkipMask_ = window_.height >= 2048 ? 0x06 : 0x02;
+
 	setupAeGrid();
 }
 
