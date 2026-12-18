@@ -1,0 +1,397 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/*
+ * Exposure control by the gcam AE of the Pixel 6 camera HAL
+ */
+
+#include "gcam_ae.h"
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <errno.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
+
+#include <libcamera/base/log.h>
+
+#include <libcamera/control_ids.h>
+
+#include "softisp/ipa_context.h"
+
+namespace libcamera {
+
+using namespace std::literals::chrono_literals;
+
+LOG_DEFINE_CATEGORY(IPASoftGcamAe)
+
+namespace ipa::softisp::algorithms {
+
+/*
+ * The Pixel 6 camera HAL lets the gcam AE of libgcam_ae.so decide the
+ * exposure: from AE statistics (a grid of per Bayer channel sums of the
+ * unsaturated and saturated pixels, after the lens shading correction, without
+ * white balance) it computes a short total exposure time (TET = exposure time
+ * in ms x gain) that keeps the highlights and a long one for the brightness
+ * of the image. The sensor gets the short TET, smoothed by a proportional
+ * controller and split into exposure time and gain by the same library; the
+ * tone mapping brightens the image by long / short.
+ *
+ * libgcam_ae.so is an Android (bionic) library: a small service runs it and
+ * answers over a Unix socket (protocol in gcam_ae_protokoll.h).
+ *
+ *   - GcamAe:
+ *       socket: /run/gcam-ae.sock
+ *       sensorId: 1
+ *       uxMode: 5               # third party app
+ *       minIso: 100
+ *       fNumber: 2.0
+ *       minExposureTime: 13     # us
+ *       maxExposureTime: 66667  # us, preview down to 15 fps
+ *       kp: 0.43
+ *       tolerance: 0.03
+ *       maxHdrRatio: 4.0
+ *       timeout: 50             # ms
+ *
+ * Without an answer from the service the exposure stays as it is.
+ */
+GcamAe::~GcamAe()
+{
+	disconnectService();
+}
+
+int GcamAe::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
+{
+	socketPath_ = tuningData["socket"].get<std::string>("/run/gcam-ae.sock");
+	sensorId_ = tuningData["sensorId"].get<int>(1);
+	uxMode_ = tuningData["uxMode"].get<int>(5);
+	minIso_ = tuningData["minIso"].get<float>(100.0f);
+	fNumber_ = tuningData["fNumber"].get<float>(2.0f);
+	minExposureMs_ = tuningData["minExposureTime"].get<float>(13.0f) / 1000.0f;
+	maxExposureMs_ = tuningData["maxExposureTime"].get<float>(66667.0f) / 1000.0f;
+	kp_ = tuningData["kp"].get<double>(0.43);
+	tolerance_ = tuningData["tolerance"].get<double>(0.03);
+	maxHdrRatio_ = tuningData["maxHdrRatio"].get<double>(4.0);
+	timeoutMs_ = tuningData["timeout"].get<int>(50);
+
+	if (socketPath_.size() >= sizeof(sockaddr_un::sun_path) || kp_ <= 0.0 ||
+	    maxExposureMs_ <= minExposureMs_) {
+		LOG(IPASoftGcamAe, Error) << "Invalid tuning data";
+		return -EINVAL;
+	}
+
+	payload_.resize(GCAM_AE_MAX_ZONEN * 48);
+
+	return 0;
+}
+
+int GcamAe::configure(IPAContext &context,
+		      [[maybe_unused]] const IPAConfigInfo &configInfo)
+{
+	context.activeState.gcamAe = {};
+	context.activeState.gcamAe.hdrRatio = 1.0;
+	context.activeState.agc.vblank =
+		context.configuration.agc.vblankDefault.value_or(0);
+
+	return 0;
+}
+
+bool GcamAe::connectService()
+{
+	if (fd_ >= 0)
+		return true;
+
+	auto now = utils::clock::now();
+	if (now < nextConnect_)
+		return false;
+	nextConnect_ = now + 1s;
+
+	int fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+	if (fd < 0)
+		return false;
+
+	struct timeval tv = { timeoutMs_ / 1000, (timeoutMs_ % 1000) * 1000 };
+	setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+	setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+
+	sockaddr_un addr = {};
+	addr.sun_family = AF_UNIX;
+	memcpy(addr.sun_path, socketPath_.c_str(), socketPath_.size() + 1);
+	if (::connect(fd, reinterpret_cast<sockaddr *>(&addr), sizeof(addr)) < 0) {
+		LOG(IPASoftGcamAe, Warning)
+			<< "No gcam AE service at " << socketPath_ << ": "
+			<< strerror(errno);
+		close(fd);
+		return false;
+	}
+
+	fd_ = fd;
+	LOG(IPASoftGcamAe, Debug) << "Connected to " << socketPath_;
+	return true;
+}
+
+void GcamAe::disconnectService()
+{
+	if (fd_ >= 0)
+		close(fd_);
+	fd_ = -1;
+}
+
+bool GcamAe::ask(const gcam_ae_anfrage &request, const void *data, size_t size,
+		 gcam_ae_antwort &answer)
+{
+	if (!connectService())
+		return false;
+
+	auto sendAll = [this](const void *buffer, size_t n) {
+		const uint8_t *p = static_cast<const uint8_t *>(buffer);
+		while (n) {
+			ssize_t r = send(fd_, p, n, MSG_NOSIGNAL);
+			if (r < 0 && errno == EINTR)
+				continue;
+			if (r <= 0)
+				return false;
+			p += r;
+			n -= r;
+		}
+		return true;
+	};
+
+	bool ok = sendAll(&request, sizeof(request)) && (!size || sendAll(data, size));
+
+	uint8_t *p = reinterpret_cast<uint8_t *>(&answer);
+	size_t n = sizeof(answer);
+	while (ok && n) {
+		ssize_t r = recv(fd_, p, n, 0);
+		if (r < 0 && errno == EINTR)
+			continue;
+		if (r <= 0) {
+			ok = false;
+			break;
+		}
+		p += r;
+		n -= r;
+	}
+
+	if (!ok || answer.magie != GCAM_AE_MAGIE) {
+		LOG(IPASoftGcamAe, Warning) << "No answer from the gcam AE service";
+		disconnectService();
+		return false;
+	}
+
+	return true;
+}
+
+void GcamAe::fillRequest(const IPAContext &context, const IPAFrameContext &frameContext,
+			 gcam_ae_anfrage &request) const
+{
+	const auto &config = context.configuration.agc;
+	const double exposureMs = config.lineDuration.get<std::milli>() *
+				  frameContext.sensor.exposure;
+	const double gain = std::max(frameContext.sensor.gain, 1.0);
+
+	request = {};
+	request.magie = GCAM_AE_MAGIE;
+	request.sensor_id = sensorId_;
+	request.ux_mode = uxMode_;
+	request.max_analog_gain = config.againMax;
+	request.frame_readout_time_ms = -1.0f;
+	request.min_iso = minIso_;
+	request.f_number = fNumber_;
+
+	/* The TET shown in the viewfinder: short TET times the tone mapping gain. */
+	const auto &ae = context.activeState.gcamAe;
+	request.viewfinder_display_tet = ae.shortTet > 0.0
+						 ? ae.shortTet * ae.hdrRatio
+						 : exposureMs * gain;
+	request.max_underexposure = 24.0f;
+	request.night_factor = -1.0f;
+	request.exposure_time_ms = exposureMs;
+	request.gain_applied_so_far = gain;
+
+	const auto &wb = frameContext.awb.gains;
+	request.wb_rggb[0] = wb.r();
+	request.wb_rggb[1] = wb.g();
+	request.wb_rggb[2] = wb.g();
+	request.wb_rggb[3] = wb.b();
+	for (unsigned int i = 0; i < 9; i++)
+		request.rgb2rgb[i] = context.ccmEnabled ? frameContext.ccm.ccm[i / 3][i % 3]
+							: (i % 4 == 0 ? 1.0f : 0.0f);
+
+	request.min_exposure_time_ms = minExposureMs_;
+	request.max_exposure_time_ms = maxExposureMs_;
+}
+
+/*
+ * The statistics count the 8 bit values with the black level; the service wants
+ * sums without it, scaled to 10 bit, after the lens shading correction.
+ */
+size_t GcamAe::fillStats(const IPAContext &context, const SwIspStats *stats)
+{
+	constexpr unsigned int zones = SwIspStats::kAeZones;
+	const unsigned int black = context.activeState.blc.level;
+	const auto &lsc = context.activeState.lsc;
+
+	uint32_t *sum = reinterpret_cast<uint32_t *>(payload_.data());
+	uint16_t *count = reinterpret_cast<uint16_t *>(sum + 4 * zones);
+	uint32_t *satSum = reinterpret_cast<uint32_t *>(count + 4 * zones);
+	uint16_t *satCount = reinterpret_cast<uint16_t *>(satSum + 4 * zones);
+
+	for (unsigned int z = 0; z < zones; z++) {
+		RGB<float> lscGain{ { 1.0f, 1.0f, 1.0f } };
+		if (!lsc.gains.empty()) {
+			const unsigned int zx = z % SwIspStats::kAeGridWidth;
+			const unsigned int zy = z / SwIspStats::kAeGridWidth;
+			const unsigned int i = std::lround((zx + 0.5) / SwIspStats::kAeGridWidth *
+							   (lsc.grid.width - 1));
+			const unsigned int j = std::lround((zy + 0.5) / SwIspStats::kAeGridHeight *
+							   (lsc.grid.height - 1));
+			lscGain = lsc.gains[j * lsc.grid.width + i];
+		}
+
+		for (unsigned int c = 0; c < 4; c++) {
+			const float g = c == 0 ? lscGain.r() : c == 3 ? lscGain.b() : lscGain.g();
+			auto scaled = [&](uint32_t s, uint16_t n) {
+				const int64_t v = static_cast<int64_t>(s) - static_cast<int64_t>(n) * black;
+				return static_cast<uint32_t>(std::max<int64_t>(v, 0) * 4 * g);
+			};
+			sum[c * zones + z] = scaled(stats->aeSum[c][z], stats->aeCount[c][z]);
+			count[c * zones + z] = stats->aeCount[c][z];
+			satSum[c * zones + z] = scaled(stats->aeSatSum[c][z], stats->aeSatCount[c][z]);
+			satCount[c * zones + z] = stats->aeSatCount[c][z];
+		}
+	}
+
+	return static_cast<size_t>(zones) * 48;
+}
+
+void GcamAe::applyExposure(IPAContext &context, IPAFrameContext &frameContext,
+			   double exposureMs, double gain)
+{
+	const auto &config = context.configuration.agc;
+	const double lineMs = config.lineDuration.get<std::milli>();
+
+	int32_t exposure = std::max<int32_t>(std::lround(exposureMs / lineMs),
+					     config.exposureMin);
+	gain = std::clamp(gain, config.againMin, config.againMax);
+
+	/* Long exposures need long frames: down to maxExposureMs_ (15 fps). */
+	if (config.vblankDefault) {
+		const int32_t height = config.frameLengthDefault - *config.vblankDefault;
+		const int32_t frameLength = std::clamp(exposure + config.exposureMargin,
+						       config.frameLengthDefault,
+						       height + config.vblankMax);
+		exposure = std::min(exposure, frameLength - config.exposureMargin);
+		frameContext.sensor.vblank = frameLength - height;
+	} else {
+		exposure = std::min(exposure, config.exposureMax);
+	}
+
+	frameContext.sensor.exposure = exposure;
+	frameContext.sensor.gain = gain;
+
+	context.activeState.agc.exposure = exposure;
+	context.activeState.agc.again = gain;
+	context.activeState.agc.vblank = frameContext.sensor.vblank;
+}
+
+void GcamAe::process(IPAContext &context,
+		     [[maybe_unused]] const uint32_t frame,
+		     IPAFrameContext &frameContext,
+		     const SwIspStats *stats,
+		     ControlList &metadata)
+{
+	const auto &config = context.configuration.agc;
+	utils::Duration exposureTime = config.lineDuration * frameContext.sensor.exposure;
+	metadata.set(controls::ExposureTime, exposureTime.get<std::micro>());
+	metadata.set(controls::AnalogueGain, frameContext.sensor.gain);
+	if (config.vblankDefault) {
+		const int32_t height = config.frameLengthDefault - *config.vblankDefault;
+		utils::Duration frameDuration = config.lineDuration *
+						(height + frameContext.sensor.vblank);
+		metadata.set(controls::FrameDuration, frameDuration.get<std::micro>());
+	}
+
+	if (!context.activeState.agc.valid) {
+		context.activeState.agc.exposure = frameContext.sensor.exposure;
+		context.activeState.agc.again = frameContext.sensor.gain;
+		if (config.vblankDefault)
+			context.activeState.agc.vblank = frameContext.sensor.vblank;
+		context.activeState.agc.valid = true;
+	}
+
+	auto hold = [&]() {
+		frameContext.sensor.exposure = context.activeState.agc.exposure;
+		frameContext.sensor.gain = context.activeState.agc.again;
+		frameContext.sensor.vblank = context.activeState.agc.vblank;
+	};
+
+	if (!stats->valid || !stats->aeValid) {
+		hold();
+		return;
+	}
+
+	gcam_ae_anfrage request;
+	fillRequest(context, frameContext, request);
+	request.art = GCAM_AE_VOLL;
+	request.zonen_h = SwIspStats::kAeGridWidth;
+	request.zonen_v = SwIspStats::kAeGridHeight;
+	request.white_level = (255 - context.activeState.blc.level) * 4;
+	const size_t size = fillStats(context, stats);
+
+	gcam_ae_antwort answer;
+	if (!ask(request, payload_.data(), size, answer) || answer.rc_process ||
+	    answer.final_short_tet <= 0.0f) {
+		if (fd_ >= 0)
+			LOG(IPASoftGcamAe, Warning) << "gcam AE failed: " << answer.rc_process;
+		hold();
+		return;
+	}
+
+	/*
+	 * Smooth the short TET like the HAL's proportional controller: move
+	 * by (target / current)^kp, not at all within the tolerance.
+	 */
+	auto &ae = context.activeState.gcamAe;
+	const double current = ae.shortTet > 0.0
+				       ? ae.shortTet
+				       : request.exposure_time_ms * request.gain_applied_so_far;
+	const double ratio = answer.final_short_tet / current;
+	double next = current;
+	if (std::abs(ratio - 1.0) > tolerance_)
+		next = current * std::pow(ratio, kp_);
+
+	ae.shortTet = next;
+	ae.longTet = answer.final_long_tet;
+	ae.hdrRatio = std::clamp(static_cast<double>(answer.final_long_tet /
+						     answer.final_short_tet),
+				 1.0, maxHdrRatio_);
+
+	/* Split the TET into exposure time and gain as the HAL does. */
+	request.art = GCAM_AE_ZERLEGEN;
+	request.zerlege_tet = next;
+	gcam_ae_antwort split;
+	double exposureMs = std::min<double>(next, maxExposureMs_);
+	double gain = next / exposureMs;
+	if (ask(request, nullptr, 0, split) && !split.rc_factorize &&
+	    split.exposure_time_ms > 0.0f) {
+		exposureMs = split.exposure_time_ms;
+		gain = split.overall_gain;
+	}
+
+	applyExposure(context, frameContext, exposureMs, gain);
+
+	LOG(IPASoftGcamAe, Debug)
+		<< "short " << answer.final_short_tet << " long " << answer.final_long_tet
+		<< " brightness " << answer.predicted_image_brightness
+		<< " -> TET " << next << " = " << exposureMs << " ms x " << gain
+		<< ", hdr ratio " << ae.hdrRatio
+		<< " (" << answer.dauer_ms << " ms)";
+}
+
+REGISTER_IPA_ALGORITHM(GcamAe, "GcamAe")
+
+} /* namespace ipa::softisp::algorithms */
+
+} /* namespace libcamera */
