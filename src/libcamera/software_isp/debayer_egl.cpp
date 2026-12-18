@@ -15,6 +15,7 @@
 #include <memory>
 #include <span>
 #include <stdlib.h>
+#include <string.h>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -120,6 +121,8 @@ int DebayerEGL::getShaderVariableLocations(void)
 	clutUniformDataIn_ = glGetUniformLocation(programId_, "tex_clut");
 	clutLsbUniform_ = glGetUniformLocation(programId_, "clut_lsb");
 	clutStrengthUniform_ = glGetUniformLocation(programId_, "clut_strength");
+	ltmUniformDataIn_ = glGetUniformLocation(programId_, "tex_ltm");
+	ltmEnableUniform_ = glGetUniformLocation(programId_, "ltm_enable");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
@@ -534,7 +537,62 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	glUniform1f(clutLsbUniform_, params.clutLsb);
 	glUniform1f(clutStrengthUniform_, params.clutSequence ? params.clutStrength : 0.0f);
 
+	/*
+	 * Local tone mapping
+	 */
+	updateLtm(params);
+	glUniform1i(ltmUniformDataIn_, ltmImage_->texture_unit_uniform_id_);
+	glUniform1f(ltmEnableUniform_, ltmSupported_ && params.ltmSequence ? 1.0f : 0.0f);
+
 	return;
+}
+
+/*
+ * The grid needs more than 8 bits: a float texture (OES_texture_float with
+ * linear filtering). The depth slices of kLtmGridWidth x kLtmGridHeight lie
+ * side by side, A and B in red and green.
+ */
+void DebayerEGL::updateLtm(const DebayerParams &params)
+{
+	if (ltmImage_ && params.ltmSequence == ltmSequence_)
+		return;
+	ltmSequence_ = params.ltmSequence;
+
+	constexpr unsigned int gw = DebayerParams::kLtmGridWidth;
+	constexpr unsigned int gh = DebayerParams::kLtmGridHeight;
+	constexpr unsigned int gd = DebayerParams::kLtmGridDepth;
+	const bool grid = ltmSupported_ && ltmSequence_;
+	const unsigned int width = grid ? gw * gd : 1;
+	const unsigned int height = grid ? gh : 1;
+
+	std::vector<float> texels(width * height * 4, 0.0f);
+	if (grid) {
+		for (unsigned int y = 0; y < gh; y++) {
+			for (unsigned int x = 0; x < gw; x++) {
+				for (unsigned int d = 0; d < gd; d++) {
+					const float *ab = &params.ltmGrid[((y * gw + x) * gd + d) * 2];
+					float *t = &texels[(y * width + d * gw + x) * 4];
+					t[0] = ab[0];
+					t[1] = ab[1];
+					t[3] = 1.0f;
+				}
+			}
+		}
+	} else {
+		texels[0] = 1.0f;
+		texels[3] = 1.0f;
+	}
+
+	if (!ltmImage_ || ltmImage_->width_ != width)
+		ltmImage_ = std::make_unique<eGLImage>(GL_RGBA, width, height, width * 16,
+						       GL_TEXTURE5, 5);
+	egl_.activateBindTexture(*ltmImage_);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, width, height, 0, GL_RGBA, GL_FLOAT,
+		     texels.data());
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, ltmSupported_ ? GL_LINEAR : GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, ltmSupported_ ? GL_LINEAR : GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 }
 
 void DebayerEGL::updateLook(const DebayerParams &params)
@@ -815,6 +873,12 @@ int DebayerEGL::start()
 
 	LOG(Debayer, Debug) << "Available fragment shader texture units " << maxTextureImageUnits;
 
+	const char *extensions = reinterpret_cast<const char *>(glGetString(GL_EXTENSIONS));
+	ltmSupported_ = extensions && strstr(extensions, "GL_OES_texture_float") &&
+			strstr(extensions, "GL_OES_texture_float_linear");
+	if (!ltmSupported_)
+		LOG(Debayer, Info) << "No float textures, no local tone mapping";
+
 	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
 		return -EINVAL;
 
@@ -828,6 +892,7 @@ void DebayerEGL::stop()
 	lscImage_.reset();
 	toneImage_.reset();
 	clutImage_.reset();
+	ltmImage_.reset();
 
 	if (programId_)
 		glDeleteProgram(programId_);

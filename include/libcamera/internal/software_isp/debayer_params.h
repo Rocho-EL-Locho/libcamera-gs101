@@ -60,6 +60,19 @@ struct DebayerParams {
 	float clutLsb = 0.0f;
 	float clutStrength = 0.0f;
 	std::array<int8_t, kClutSize * kClutSize * kClutSize * 2> clutDelta;
+
+	/*
+	 * Local tone mapping: a bilateral grid of affine coefficients (slope
+	 * A, offset B) over the frame and the guide g(Y) = ln(1 + 64 Y) / ln 65
+	 * of the linear luminance, indexed [y][x][depth][A, B]. The colour
+	 * after the CCM is scaled by (A Y + B) / Y. 0 in ltmSequence means no
+	 * tone mapping; the GPU debayer uploads the grid when it changes.
+	 */
+	static constexpr unsigned int kLtmGridWidth = 16;
+	static constexpr unsigned int kLtmGridHeight = 12;
+	static constexpr unsigned int kLtmGridDepth = 8;
+	uint32_t ltmSequence = 0;
+	std::array<float, kLtmGridWidth * kLtmGridHeight * kLtmGridDepth * 2> ltmGrid;
 };
 
 } /* namespace libcamera */

@@ -172,6 +172,7 @@ int IPASoftIsp::init(const IPASettings &settings,
 		params_->toneCurveSequence = 0;
 		params_->clutSequence = 0;
 		params_->clutStrength = 0.0f;
+		params_->ltmSequence = 0;
 		/* combinedMatrix is reset for each frame. */
 	}
 

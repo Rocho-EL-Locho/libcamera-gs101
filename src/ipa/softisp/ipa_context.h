@@ -72,6 +72,8 @@ struct IPAActiveState {
 	struct {
 		double shortTet;
 		double longTet;
+		/* TET of the frame the statistics come from */
+		double statsTet;
 		/* Long over short TET: digital gain of the tone mapping */
 		double hdrRatio;
 	} gcamAe;

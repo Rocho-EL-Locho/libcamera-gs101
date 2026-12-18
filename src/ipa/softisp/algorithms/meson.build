@@ -7,6 +7,8 @@ softisp_ipa_algorithms = files([
     'blc.cpp',
     'ccm.cpp',
     'gcam_ae.cpp',
+    'hdrnet.cpp',
     'look.cpp',
+    'ltm.cpp',
     'lsc.cpp',
 ])
