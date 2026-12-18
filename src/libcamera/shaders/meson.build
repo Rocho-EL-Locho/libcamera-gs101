@@ -9,6 +9,7 @@ shader_files = files([
     'chroma.frag',
     'denoise.frag',
     'identity.vert',
+    'tnr.frag',
 ])
 
 # Generate header from shaders

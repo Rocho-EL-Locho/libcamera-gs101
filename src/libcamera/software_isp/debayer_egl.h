@@ -76,9 +76,11 @@ private:
 			    const std::vector<std::string> &shaderEnv);
 	int initDenoiseShader(const std::vector<std::string> &shaderEnv);
 	int initChromaShaders(const std::vector<std::string> &shaderEnv);
+	int initTnrShader(const std::vector<std::string> &shaderEnv);
 	int drawPass(GLuint programId, eGLImage &target);
 	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
 	int chromaGPU(const DebayerParams &params);
+	int tnrGPU(const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -185,6 +187,23 @@ private:
 	std::unique_ptr<eGLImage> chromaB_;
 	GLint chromaUniformDataIn_;
 	GLint chromaStrengthUniform_;
+
+	/*
+	 * Temporal noise reduction of the raw data, recursive over two RGBA8
+	 * textures (units 9 and 10). bayerImage_ is what the chroma and the
+	 * debayer passes read: the temporal result or dnImage_.
+	 */
+	GLuint tnrProgramId_ = 0;
+	GLint tnrTexCur_;
+	GLint tnrTexPrev_;
+	GLint tnrTexSize_;
+	GLint tnrBlackLevel_;
+	GLint tnrModel_;
+	GLint tnrMotion_;
+	std::unique_ptr<eGLImage> tnrImage_[2];
+	unsigned int tnrIndex_ = 0;
+	bool tnrValid_ = false;
+	eGLImage *bayerImage_ = nullptr;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

@@ -86,17 +86,33 @@ struct DebayerParams {
 	float denoiseRbScale = 1.0f;
 
 	/*
-	 * Chroma noise reduction at half resolution after the raw one: the
-	 * noise variance per normalised level is chromaSlope * v +
-	 * chromaOffset (without any strength). Neighbours count while their
-	 * luminance and chroma lie within chromaGuide and chromaRange sigmas.
-	 * chromaStrength blends the blurred chroma in, 0 turns it off.
+	 * Raw noise variance per normalised level for the chroma and temporal
+	 * noise reduction: noiseSlope * v + noiseOffset (without strength).
 	 */
-	float chromaSlope = 0.0f;
-	float chromaOffset = 0.0f;
+	float noiseSlope = 0.0f;
+	float noiseOffset = 0.0f;
+
+	/*
+	 * Chroma noise reduction at half resolution after the raw one.
+	 * Neighbours count while their luminance and chroma lie within
+	 * chromaGuide and chromaRange sigmas. chromaStrength blends the
+	 * blurred chroma in, 0 turns it off.
+	 */
 	float chromaGuide = 2.0f;
 	float chromaRange = 3.0f;
 	float chromaStrength = 0.0f;
+
+	/*
+	 * Temporal noise reduction of the raw data: tnrCurrent is the minimum
+	 * weight of the current frame, 1 turns it off. The mean difference of
+	 * the local 3x3 neighbourhoods is compared with tnrScale times the raw
+	 * sigma; blending fades out between tnrMotionLow and tnrMotionHigh of
+	 * those sigmas.
+	 */
+	float tnrCurrent = 1.0f;
+	float tnrScale = 0.25f;
+	float tnrMotionLow = 1.0f;
+	float tnrMotionHigh = 3.0f;
 };
 
 } /* namespace libcamera */
