@@ -297,7 +297,18 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 {
 	ASSERT(ipa_ && debayer_);
 
-	int ret = ipa_->configure(configInfo);
+	/* PD lines behind the image for the AF of the IPA (Pixel 6 GN1, local) */
+	ipa::soft::IPAConfigInfo info = configInfo;
+	unsigned int pdOffset, pdBytes;
+	Size pdSize;
+	if (SwStatsCpu::pdGeometry(inputCfg, &pdOffset, &pdBytes, &pdSize)) {
+		info.pdFd = debayer_->getPdFD();
+		info.pdWidth = pdSize.width;
+		info.pdHeight = pdSize.height;
+		LOG(SoftwareIsp, Info) << "Phase detection " << pdSize << " at " << pdOffset;
+	}
+
+	int ret = ipa_->configure(info);
 	if (ret < 0)
 		return ret;
 

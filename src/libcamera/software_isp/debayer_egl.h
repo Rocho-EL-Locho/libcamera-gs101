@@ -60,6 +60,7 @@ public:
 	void stop() override;
 
 	const SharedFD &getStatsFD() override { return stats_->getStatsFD(); }
+	const SharedFD &getPdFD() override { return stats_->getPdFD(); }
 
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
 

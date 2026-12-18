@@ -175,6 +175,13 @@ void Debayer::preferHighCapacity()
  */
 
 /**
+ * \fn const SharedFD &Debayer::getPdFD()
+ * \brief Get the file descriptor for the phase detection lines (local)
+ *
+ * \return The file descriptor of the shared SwIspPd
+ */
+
+/**
  * \fn const SharedFD &Debayer::getStatsFD()
  * \brief Get the file descriptor for the statistics
  *

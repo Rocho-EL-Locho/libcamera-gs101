@@ -11,6 +11,8 @@
 
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
+#include <string.h>
+
 #include <libcamera/base/log.h>
 
 #include <libcamera/stream.h>
@@ -161,7 +163,8 @@ namespace libcamera {
 LOG_DEFINE_CATEGORY(SwStatsCpu)
 
 SwStatsCpu::SwStatsCpu(const CameraManager &cm, bool quadBayer)
-	: quadBayer_(quadBayer), sharedStats_("softIsp_stats"), bench_(cm, "CPU stats")
+	: quadBayer_(quadBayer), sharedStats_("softIsp_stats"), sharedPd_("softIsp_pd"),
+	  bench_(cm, "CPU stats")
 {
 	if (!sharedStats_)
 		LOG(SwStatsCpu, Error)
@@ -578,8 +581,50 @@ int SwStatsCpu::setupStandardBayerOrder(BayerFormat::Order order)
  *
  * \return 0 on success, a negative errno value on failure
  */
+/**
+ * \brief Find the phase detection lines behind the image (Pixel 6 GN1, local)
+ * \param[in] inputCfg The input format, frameSize as reported by the driver
+ * \param[out] offset Byte offset of the PD lines in the buffer
+ * \param[out] bytes Size of the PD lines
+ * \param[out] size PD pixels per line (left and right) and lines
+ *
+ * The gs101 CSIS driver writes the PD lines of the GN1 (a quarter of the image
+ * lines, densely packed RAW10) from the next multiple of 256 bytes after the
+ * image, the frame size covers both.
+ *
+ * \return True if the buffer carries PD lines
+ */
+bool SwStatsCpu::pdGeometry(const StreamConfiguration &inputCfg, unsigned int *offset,
+			    unsigned int *bytes, Size *size)
+{
+	const BayerFormat bayer = BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
+	const unsigned int image = inputCfg.stride * inputCfg.size.height;
+	const unsigned int lines = inputCfg.size.height / 4;
+	const unsigned int start = (image + 255) & ~255u;
+
+	if (bayer.bitDepth != 10 || bayer.packing != BayerFormat::Packing::CSI2 ||
+	    !lines || inputCfg.frameSize <= start)
+		return false;
+
+	const unsigned int pd = inputCfg.frameSize - start;
+	const unsigned int stride = pd / lines;
+	if (pd % lines || stride % 5 || pd > SwIspPd::kMaxBytes)
+		return false;
+
+	*offset = start;
+	*bytes = pd;
+	*size = Size(stride / 5 * 4, lines);
+	return true;
+}
+
 int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int statsBufferCount)
 {
+	Size pdSize;
+	if (!sharedPd_ || !pdGeometry(inputCfg, &pdOffset_, &pdBytes_, &pdSize))
+		pdBytes_ = 0;
+	if (sharedPd_)
+		sharedPd_->bytes = 0;
+
 	stride_ = inputCfg.stride;
 	stats_.resize(statsBufferCount);
 
@@ -896,6 +941,14 @@ void SwStatsCpu::processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuff
 	bench_.startFrame();
 	startFrame(frame);
 	(this->*processFrame_)(input);
+
+	/* PD lines for the AF of the IPA (Pixel 6 GN1, local) */
+	if (pdBytes_ && input.planes()[0].size() >= pdOffset_ + pdBytes_) {
+		memcpy(sharedPd_->data, input.planes()[0].data() + pdOffset_, pdBytes_);
+		sharedPd_->frame = frame;
+		sharedPd_->bytes = pdBytes_;
+	}
+
 	finishFrame(frame, bufferId);
 	bench_.finishFrame();
 }

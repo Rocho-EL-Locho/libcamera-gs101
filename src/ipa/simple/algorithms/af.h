@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "algorithm.h"
+#include "pdaf_client.h"
 
 namespace libcamera {
 
@@ -36,6 +37,7 @@ private:
 		Fine,		/* small steps around the coarse peak */
 		Focused,	/* watch the scene, search again when it changes */
 		Changed,	/* scene changed, wait until it is stable again */
+		Pd,		/* phase detection: measure, jump, measure again */
 	};
 
 	struct Sample {
@@ -48,6 +50,11 @@ private:
 	void startSearch(IPAContext &context);
 	void startFine(IPAContext &context);
 	void endSearch(IPAContext &context, int position, int32_t state);
+	void startCoarse(IPAContext &context);
+	void startFineAt(IPAContext &context, int centre, int span);
+	int logical(double dac) const;
+	PdafClient::Estimate pdEstimate(IPAContext &context, uint32_t frame,
+					const IPAFrameContext &frameContext);
 	void moveTo(IPAContext &context, int position);
 	int32_t dac(int position) const;
 	float dioptres(int position) const;
@@ -84,6 +91,22 @@ private:
 	double gainRatio_ = 1.12;		/* restart the search when the gain ... */
 	double exposureRatio_ = 1.2;		/* ... or the exposure changes more */
 	unsigned int fineSamples_ = 2;		/* statistics per fine position */
+
+	/* Phase detection (PdafClient), thresholds in actuator DAC steps */
+	PdafClient pdaf_;
+	double pdInFocus_ = 80.0;		/* fine search from here */
+	double pdRefocus_ = 200.0;		/* search again when focused */
+	unsigned int pdMaxJumps_ = 3;
+	double pdSkipFine_ = 0.95;		/* confidence to end without fine search */
+	unsigned int pdSkipTiles_ = 8;
+	unsigned int pdMisses_ = 0;		/* statistics without a PD estimate */
+	unsigned int pdJumps_ = 0;
+	unsigned int pdOff_ = 0;		/* focused: estimates beyond pdRefocus_ */
+	double pdLastDefocus_ = 0.0;		/* before the last jump ... */
+	double pdLastJump_ = 0.0;		/* ... and its size, DAC steps */
+	unsigned int settle_ = 0;		/* statistics to skip at the start */
+	unsigned int pdWait_ = 0;		/* statistics to skip after a jump */
+	unsigned int startFrames_ = 3;
 	double lumaChange_ = 0.3;
 
 	/* State */

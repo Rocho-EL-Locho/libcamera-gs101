@@ -12,6 +12,10 @@ struct IPAConfigInfo {
 	libcamera.ControlInfoMap sensorControls;
 	libcamera.IPACameraSensorInfo sensorInfo;
 	libcamera.ControlInfoMap lensControls;
+	/* Phase detection lines behind the image (Pixel 6 GN1, local) */
+	libcamera.SharedFD pdFd;
+	uint32 pdWidth;
+	uint32 pdHeight;
 };
 
 interface IPASoftInterface {

@@ -110,4 +110,27 @@ struct SwIspStats {
 	bool aeValid;
 };
 
+/**
+ * \brief Phase detection lines of the sensor (Pixel 6 GN1, local)
+ *
+ * The GN1 sends its dual pixel lines on virtual channel 1. The gs101 CSIS
+ * driver writes them behind the image into the same buffer: the frame size
+ * of the capture is larger than stride x height. On statistics frames the
+ * CPU statistics copy them here for the AF algorithm of the IPA.
+ */
+struct SwIspPd {
+	/** \brief Largest PD frame: 4064 x 768 packed RAW10 */
+	static constexpr size_t kMaxBytes = 4064 * 768 * 5 / 4;
+
+	/* Leave the data uninitialised: the pages stay unused without PD */
+	SwIspPd() {}
+
+	/** \brief Frame number of the data, valid only with bytes > 0 */
+	uint32_t frame = 0;
+	/** \brief Bytes of PD data in data */
+	uint32_t bytes = 0;
+	/** \brief The PD lines, densely packed RAW10 */
+	uint8_t data[kMaxBytes];
+};
+
 } /* namespace libcamera */
