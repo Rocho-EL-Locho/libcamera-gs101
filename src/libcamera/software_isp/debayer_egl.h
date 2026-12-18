@@ -72,8 +72,13 @@ private:
 	void updateLensShading(const DebayerParams &params);
 	void updateLook(const DebayerParams &params);
 	void updateLtm(const DebayerParams &params);
+	int initPassProgram(GLuint &programId, Span<const unsigned char> fragmentShaderData,
+			    const std::vector<std::string> &shaderEnv);
 	int initDenoiseShader(const std::vector<std::string> &shaderEnv);
+	int initChromaShaders(const std::vector<std::string> &shaderEnv);
+	int drawPass(GLuint programId, eGLImage &target);
 	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
+	int chromaGPU(const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
@@ -152,10 +157,6 @@ private:
 	 */
 	bool denoise_ = false;
 	GLuint dnProgramId_ = 0;
-	GLint dnAttributeVertex_;
-	GLint dnAttributeTexture_;
-	GLint dnProjMatrix_;
-	GLint dnStrideFactor_;
 	GLint dnTexSize_;
 	GLint dnRawSize_;
 	GLint dnFirstRed_;
@@ -163,6 +164,27 @@ private:
 	GLint dnBlackLevel_;
 	GLint dnModel_;
 	std::unique_ptr<eGLImage> dnImage_;
+
+	/*
+	 * Chroma noise reduction at half resolution: quads to luminance and
+	 * chroma, then a horizontal and a vertical blur, ping-pong between
+	 * two half float textures (units 7 and 8), if supported
+	 */
+	bool chromaSupported_ = false;
+	bool chroma_ = false;
+	GLuint cqProgramId_ = 0;
+	GLuint cbProgramId_ = 0;
+	GLint cqTexIn_;
+	GLint cqTexSize_;
+	GLint cqFirstRed_;
+	GLint cqBlackLevel_;
+	GLint cbTexIn_;
+	GLint cbStep_;
+	GLint cbModel_;
+	std::unique_ptr<eGLImage> chromaA_;
+	std::unique_ptr<eGLImage> chromaB_;
+	GLint chromaUniformDataIn_;
+	GLint chromaStrengthUniform_;
 
 	Size nativeOutputSize_;
 	Rectangle window_;

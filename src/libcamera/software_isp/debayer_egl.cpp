@@ -136,6 +136,8 @@ int DebayerEGL::getShaderVariableLocations(void)
 	clutStrengthUniform_ = glGetUniformLocation(programId_, "clut_strength");
 	ltmUniformDataIn_ = glGetUniformLocation(programId_, "tex_ltm");
 	ltmEnableUniform_ = glGetUniformLocation(programId_, "ltm_enable");
+	chromaUniformDataIn_ = glGetUniformLocation(programId_, "tex_chroma");
+	chromaStrengthUniform_ = glGetUniformLocation(programId_, "chroma_strength");
 
 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
@@ -301,7 +303,13 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 		return -ENODEV;
 	}
 
-	if (denoise_ && initDenoiseShader({ "#version 100" }))
+	std::vector<std::string> passEnv;
+	egl_.pushEnv(passEnv, "#version 100");
+	if (denoise_ && initDenoiseShader(passEnv))
+		return -ENODEV;
+
+	chroma_ = denoise_ && chromaSupported_;
+	if (chroma_ && initChromaShaders(passEnv))
 		return -ENODEV;
 
 	egl_.useProgram(programId_);
@@ -309,38 +317,63 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 	return getShaderVariableLocations();
 }
 
-int DebayerEGL::initDenoiseShader(const std::vector<std::string> &shaderEnv)
+int DebayerEGL::initPassProgram(GLuint &programId, Span<const unsigned char> fragmentShaderData,
+				const std::vector<std::string> &shaderEnv)
 {
 	GLuint vertexShaderId;
 	GLuint fragmentShaderId;
 
 	if (egl_.compileVertexShader(vertexShaderId, identity_vert, shaderEnv)) {
-		LOG(Debayer, Error) << "Compile denoise vertex shader fail";
+		LOG(Debayer, Error) << "Compile pass vertex shader fail";
 		return -ENODEV;
 	}
 	utils::scope_exit vShaderGuard([&] { glDeleteShader(vertexShaderId); });
 
-	if (egl_.compileFragmentShader(fragmentShaderId, denoise_frag, shaderEnv)) {
-		LOG(Debayer, Error) << "Compile denoise fragment shader fail";
+	if (egl_.compileFragmentShader(fragmentShaderId, fragmentShaderData, shaderEnv)) {
+		LOG(Debayer, Error) << "Compile pass fragment shader fail";
 		return -ENODEV;
 	}
 	utils::scope_exit fShaderGuard([&] { glDeleteShader(fragmentShaderId); });
 
-	if (egl_.linkProgram(dnProgramId_, vertexShaderId, fragmentShaderId)) {
-		LOG(Debayer, Error) << "Linking denoise program fail";
+	if (egl_.linkProgram(programId, vertexShaderId, fragmentShaderId)) {
+		LOG(Debayer, Error) << "Linking pass program fail";
 		return -ENODEV;
 	}
 
-	dnAttributeVertex_ = glGetAttribLocation(dnProgramId_, "vertexIn");
-	dnAttributeTexture_ = glGetAttribLocation(dnProgramId_, "textureIn");
-	dnProjMatrix_ = glGetUniformLocation(dnProgramId_, "proj_matrix");
-	dnStrideFactor_ = glGetUniformLocation(dnProgramId_, "stride_factor");
+	return 0;
+}
+
+int DebayerEGL::initDenoiseShader(const std::vector<std::string> &shaderEnv)
+{
+	if (initPassProgram(dnProgramId_, denoise_frag, shaderEnv))
+		return -ENODEV;
+
 	dnTexSize_ = glGetUniformLocation(dnProgramId_, "tex_size");
 	dnRawSize_ = glGetUniformLocation(dnProgramId_, "raw_size");
 	dnFirstRed_ = glGetUniformLocation(dnProgramId_, "tex_bayer_first_red");
 	dnTexRaw_ = glGetUniformLocation(dnProgramId_, "tex_raw");
 	dnBlackLevel_ = glGetUniformLocation(dnProgramId_, "black_level");
 	dnModel_ = glGetUniformLocation(dnProgramId_, "dn_model");
+
+	return 0;
+}
+
+int DebayerEGL::initChromaShaders(const std::vector<std::string> &shaderEnv)
+{
+	std::vector<std::string> quadEnv = shaderEnv;
+	egl_.pushEnv(quadEnv, "#define CHROMA_QUAD");
+
+	if (initPassProgram(cqProgramId_, chroma_frag, quadEnv) ||
+	    initPassProgram(cbProgramId_, chroma_frag, shaderEnv))
+		return -ENODEV;
+
+	cqTexIn_ = glGetUniformLocation(cqProgramId_, "tex_in");
+	cqTexSize_ = glGetUniformLocation(cqProgramId_, "tex_size");
+	cqFirstRed_ = glGetUniformLocation(cqProgramId_, "tex_bayer_first_red");
+	cqBlackLevel_ = glGetUniformLocation(cqProgramId_, "black_level");
+	cbTexIn_ = glGetUniformLocation(cbProgramId_, "tex_in");
+	cbStep_ = glGetUniformLocation(cbProgramId_, "tex_step");
+	cbModel_ = glGetUniformLocation(cbProgramId_, "cn_model");
 
 	return 0;
 }
@@ -615,6 +648,13 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	glUniform1i(ltmUniformDataIn_, ltmImage_->texture_unit_uniform_id_);
 	glUniform1f(ltmEnableUniform_, ltmSupported_ && params.ltmSequence ? 1.0f : 0.0f);
 
+	/*
+	 * Chroma noise reduction
+	 */
+	if (chroma_ && chromaA_)
+		glUniform1i(chromaUniformDataIn_, chromaA_->texture_unit_uniform_id_);
+	glUniform1f(chromaStrengthUniform_, chroma_ && chromaA_ ? params.chromaStrength : 0.0f);
+
 	return;
 }
 
@@ -855,11 +895,10 @@ eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
 }
 
 /*
- * Noise reduction pass: the packed raw input to one 16-bit value per pixel in
- * an RGBA8 texture of the input size, which the debayer pass then samples.
- * With the noise reduction off it only unpacks the full 10 bits.
+ * Draw a full screen quad with the current program into the whole of the
+ * target texture, the texture coordinates span [0, 1].
  */
-int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
+int DebayerEGL::drawPass(GLuint programId, eGLImage &target)
 {
 	static const GLfloat vcoordinates[4][2] = {
 		{ -1.0f, -1.0f },
@@ -880,6 +919,41 @@ int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
 		0, 0, 0, 1
 	};
 
+	GLint attributeVertex = glGetAttribLocation(programId, "vertexIn");
+	GLint attributeTexture = glGetAttribLocation(programId, "textureIn");
+
+	if (egl_.attachTextureToFBO(target))
+		return -ENODEV;
+
+	glEnableVertexAttribArray(attributeVertex);
+	glVertexAttribPointer(attributeVertex, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), vcoordinates);
+	glEnableVertexAttribArray(attributeTexture);
+	glVertexAttribPointer(attributeTexture, 2, GL_FLOAT, GL_TRUE,
+			      2 * sizeof(GLfloat), tcoordinates);
+
+	glUniformMatrix4fv(glGetUniformLocation(programId, "proj_matrix"), 1, GL_FALSE, identity);
+	glUniform1f(glGetUniformLocation(programId, "stride_factor"), 1.0f);
+
+	glViewport(0, 0, target.width_, target.height_);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		LOG(eGL, Error) << "Drawing pass fail " << err;
+		return -ENODEV;
+	}
+
+	return 0;
+}
+
+/*
+ * Noise reduction pass: the packed raw input to one 16-bit value per pixel in
+ * an RGBA8 texture of the input size, which the debayer pass then samples.
+ * With the noise reduction off it only unpacks the full 10 bits.
+ */
+int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
+{
 	if (!dnImage_) {
 		dnImage_ = std::make_unique<eGLImage>(GL_RGBA, width_, height_, width_ * 4,
 						      GL_TEXTURE6, 6);
@@ -887,18 +961,6 @@ int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
 	}
 
 	egl_.useProgram(dnProgramId_);
-	if (egl_.attachTextureToFBO(*dnImage_))
-		return -ENODEV;
-
-	glEnableVertexAttribArray(dnAttributeVertex_);
-	glVertexAttribPointer(dnAttributeVertex_, 2, GL_FLOAT, GL_TRUE,
-			      2 * sizeof(GLfloat), vcoordinates);
-	glEnableVertexAttribArray(dnAttributeTexture_);
-	glVertexAttribPointer(dnAttributeTexture_, 2, GL_FLOAT, GL_TRUE,
-			      2 * sizeof(GLfloat), tcoordinates);
-
-	glUniformMatrix4fv(dnProjMatrix_, 1, GL_FALSE, identity);
-	glUniform1f(dnStrideFactor_, 1.0f);
 	glUniform1i(dnTexRaw_, eglImageIn.texture_unit_uniform_id_);
 	glUniform2f(dnTexSize_, width_, height_);
 	glUniform2f(dnRawSize_, inputConfig_.stride, height_);
@@ -907,16 +969,55 @@ int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
 	glUniform3f(dnModel_, params.denoiseSlope, params.denoiseOffset,
 		    params.denoiseRbScale);
 
-	glViewport(0, 0, width_, height_);
-	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+	return drawPass(dnProgramId_, *dnImage_);
+}
 
-	GLenum err = glGetError();
-	if (err != GL_NO_ERROR) {
-		LOG(eGL, Error) << "Denoise pass fail " << err;
-		return -ENODEV;
+/*
+ * Chroma noise reduction: the quads of the noise reduced raw data to Y, u, v
+ * in a half resolution half float texture, then blur u and v horizontally
+ * and vertically. The result ends up in chromaA_, which the debayer pass
+ * samples with linear filtering.
+ */
+int DebayerEGL::chromaGPU(const DebayerParams &params)
+{
+	if (!chromaA_) {
+		uint32_t w = (width_ + 1) / 2;
+		uint32_t h = (height_ + 1) / 2;
+
+		chromaA_ = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE7, 7);
+		chromaB_ = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE8, 8);
+		for (eGLImage *image : { chromaA_.get(), chromaB_.get() }) {
+			egl_.activateBindTexture(*image);
+			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA,
+				     GL_HALF_FLOAT_OES, nullptr);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+		}
 	}
 
-	return 0;
+	egl_.useProgram(cqProgramId_);
+	glUniform1i(cqTexIn_, dnImage_->texture_unit_uniform_id_);
+	glUniform2f(cqTexSize_, width_, height_);
+	glUniform2f(cqFirstRed_, firstRed_x_, firstRed_y_);
+	glUniform1f(cqBlackLevel_, params.blackLevel[1]);
+	if (drawPass(cqProgramId_, *chromaA_))
+		return -ENODEV;
+
+	egl_.useProgram(cbProgramId_);
+	glUniform4f(cbModel_, params.chromaSlope, params.chromaOffset,
+		    0.5f / (params.chromaGuide * params.chromaGuide),
+		    0.5f / (params.chromaRange * params.chromaRange));
+
+	glUniform1i(cbTexIn_, chromaA_->texture_unit_uniform_id_);
+	glUniform2f(cbStep_, 1.0f / chromaA_->width_, 0.0f);
+	if (drawPass(cbProgramId_, *chromaB_))
+		return -ENODEV;
+
+	glUniform1i(cbTexIn_, chromaB_->texture_unit_uniform_id_);
+	glUniform2f(cbStep_, 0.0f, 1.0f / chromaA_->height_);
+	return drawPass(cbProgramId_, *chromaA_);
 }
 
 int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
@@ -935,6 +1036,9 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 		return -ENOMEM;
 
 	if (denoise_ && denoiseGPU(*eglImageIn, params))
+		return -ENODEV;
+
+	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(params))
 		return -ENODEV;
 
 	egl_.useProgram(programId_);
@@ -1027,6 +1131,11 @@ int DebayerEGL::start()
 	if (!ltmSupported_)
 		LOG(Debayer, Info) << "No float textures, no local tone mapping";
 
+	chromaSupported_ = extensions && strstr(extensions, "GL_EXT_color_buffer_half_float") &&
+			   strstr(extensions, "GL_OES_texture_half_float_linear");
+	if (!chromaSupported_)
+		LOG(Debayer, Info) << "No half float render targets, no chroma noise reduction";
+
 	if (initBayerShaders(inputPixelFormat_, outputPixelFormat_))
 		return -EINVAL;
 
@@ -1042,10 +1151,14 @@ void DebayerEGL::stop()
 	clutImage_.reset();
 	ltmImage_.reset();
 	dnImage_.reset();
+	chromaA_.reset();
+	chromaB_.reset();
 
-	if (dnProgramId_)
-		glDeleteProgram(dnProgramId_);
-	dnProgramId_ = 0;
+	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_ }) {
+		if (*id)
+			glDeleteProgram(*id);
+		*id = 0;
+	}
 	if (programId_)
 		glDeleteProgram(programId_);
 }

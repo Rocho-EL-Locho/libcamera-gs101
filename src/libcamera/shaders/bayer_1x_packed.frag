@@ -80,6 +80,10 @@ uniform float clut_lsb;
 uniform float clut_strength;
 uniform sampler2D tex_ltm;
 uniform float ltm_enable;
+#if defined (DENOISED)
+uniform sampler2D tex_chroma;
+uniform float chroma_strength;
+#endif
 
 #if defined (DENOISED)
 /*
@@ -361,6 +365,20 @@ void main(void)
 	 * reworked into a single multiplication.
 	 */
 	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+
+#if defined (DENOISED)
+	/*
+	 * Chroma noise reduction: keep the luminance (R + 2G + B) / 4 of the
+	 * pixel, take the chroma differences R - G and B - G from the blurred
+	 * half resolution texture.
+	 */
+	if (chroma_strength > 0.0) {
+		vec3 c = texture2D(tex_chroma, (center_pixel + 0.5) / tex_size).rgb;
+		float y = (rgb.r + 2.0 * rgb.g + rgb.b) * 0.25;
+		float g = y - (c.y + c.z) * 0.25;
+		rgb = mix(rgb, vec3(g + c.y, g, g + c.z), chroma_strength);
+	}
+#endif
 
 	/*
 	 * Lens shading correction: the grid nodes lie on the frame edges, the
