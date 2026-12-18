@@ -221,6 +221,23 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
 
 	auto &agc = context_.configuration.agc;
 	agc.lineDuration = context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
+
+	/*
+	 * With vertical blanking control the AGC can make the frames longer in
+	 * the dark. The sensor keeps the exposure a margin below the frame
+	 * length; derive it from the limits of the configured mode.
+	 */
+	const auto vblankInfo = context_.sensorControls.find(V4L2_CID_VBLANK);
+	if (vblankInfo != context_.sensorControls.end()) {
+		int32_t vblank = vblankInfo->second.def().get<int32_t>();
+		agc.vblankDefault = vblank;
+		agc.vblankMax = vblankInfo->second.max().get<int32_t>();
+		agc.frameLengthDefault =
+			context_.sensorInfo.outputSize.height + vblank;
+		agc.exposureMargin =
+			agc.frameLengthDefault -
+			exposureInfo.max().get<int32_t>();
+	}
 	agc.exposureMin = exposureInfo.min().get<int32_t>();
 	agc.exposureMax = exposureInfo.max().get<int32_t>();
 	if (!agc.exposureMin) {
@@ -319,6 +336,10 @@ void IPASoftIsp::processStats(const uint32_t frame,
 		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
 	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
 	frameContext.sensor.gain = camHelper ? camHelper->gain(again) : again;
+	if (context_.configuration.agc.vblankDefault)
+		frameContext.sensor.vblank = sensorControls.contains(V4L2_CID_VBLANK)
+						     ? sensorControls.get(V4L2_CID_VBLANK).get<int32_t>()
+						     : *context_.configuration.agc.vblankDefault;
 
 	/*
 	 * Statistics are gathered every kStatPerNumFrames frames
@@ -339,6 +360,8 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
 	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
 		  static_cast<int32_t>(camHelper ? camHelper->gainCode(againNew) : againNew));
+	if (context_.configuration.agc.vblankDefault)
+		ctrls.set(V4L2_CID_VBLANK, frameContext.sensor.vblank);
 
 	setSensorControls.emit(ctrls);
 }
