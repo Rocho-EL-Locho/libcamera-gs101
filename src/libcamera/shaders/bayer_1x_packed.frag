@@ -319,6 +319,12 @@ void main(void)
 	 *   at G, colour of the vertical neighbours:   (5C + 4V1 - D - V2 + H2/2) / 8
 	 * H1/V1: sums of the horizontal/vertical neighbours at distance 1,
 	 * H2/V2 at distance 2, D: sum of the diagonal neighbours.
+	 *
+	 * The kernels carry the detail of one colour into the others and need
+	 * balanced colours: the samples get the black level and the white
+	 * balance gains first, as in a hardware ISP (in strongly coloured light
+	 * a 2 pixel dot pattern appears otherwise). The result goes back to the
+	 * normalised raw colour for the rest of the chain.
 	 */
 	vec2 px = vec2(1.0, 0.0) / tex_size;
 	vec2 py = vec2(0.0, 1.0) / tex_size;
@@ -329,6 +335,19 @@ void main(void)
 	float h2 = mhc(-2.0 * px) + mhc(2.0 * px);
 	float v2 = mhc(-2.0 * py) + mhc(2.0 * py);
 	float dg = mhc(-px - py) + mhc(px - py) + mhc(-px + py) + mhc(px + py);
+
+	/* Gains of the centre (also H2, V2), H1, V1 and D samples */
+	vec4 f = even_col == even_row ?
+		(even_col ? vec4(awb.r, awb.g, awb.g, awb.b) : vec4(awb.b, awb.g, awb.g, awb.r)) :
+		(even_row ? vec4(awb.g, awb.r, awb.b, awb.g) : vec4(awb.g, awb.b, awb.r, awb.g));
+	float bl = blacklevel.g;
+	float bs = 1.0 / (1.0 - bl);
+	C = (C - bl) * bs * f.x;
+	h2 = (h2 - 2.0 * bl) * bs * f.x;
+	v2 = (v2 - 2.0 * bl) * bs * f.x;
+	h1 = (h1 - 2.0 * bl) * bs * f.y;
+	v1 = (v1 - 2.0 * bl) * bs * f.z;
+	dg = (dg - 4.0 * bl) * bs * f.w;
 
 	float gAtRB = (4.0 * C + 2.0 * (h1 + v1) - (h2 + v2)) * 0.125;
 	float opposite = (6.0 * C + 2.0 * dg - 1.5 * (h2 + v2)) * 0.125;
@@ -342,6 +361,7 @@ void main(void)
 		(even_row ?
 			vec3(horizontal, C, vertical) :
 			vec3(opposite, gAtRB, C));
+	rgb /= awb;
 #else
 	/*
 	 * Fetch the values and precalculate the terms:
@@ -399,7 +419,9 @@ void main(void)
 	 * \todo: Black level normalising, AWB and digital gain could be
 	 * reworked into a single multiplication.
 	 */
+#if !defined (DENOISED)
 	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+#endif
 
 #if defined (DENOISED)
 	/*
