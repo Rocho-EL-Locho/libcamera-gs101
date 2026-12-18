@@ -73,6 +73,11 @@ uniform float contrastExp;
 uniform sampler2D tex_lsc;
 uniform vec2 lsc_grid;
 uniform float lsc_scale;
+uniform sampler2D tex_tone;
+uniform float tone_enable;
+uniform sampler2D tex_clut;
+uniform float clut_lsb;
+uniform float clut_strength;
 
 #if defined (QUAD_BAYER)
 vec2 quad_cell(vec2 pixel)
@@ -101,6 +106,37 @@ float apply_contrast(float value)
 		return 0.5 * pow(value / 0.5, contrastExp);
 	else
 		return 1.0 - 0.5 * pow((1.0 - value) / 0.5, contrastExp);
+}
+
+/*
+ * Tone curve, sampled at the square roots of the inputs. Colour lookup
+ * table: BT.601 full range chroma corrections on a CLUT_SIZE^3 grid of the
+ * tone mapped RGB, the R slices lie side by side in a 2D texture.
+ */
+#define TONE_SIZE 256.0
+#define CLUT_SIZE 17.0
+
+float apply_tone(float value)
+{
+	float t = sqrt(clamp(value, 0.0, 1.0)) * (TONE_SIZE - 1.0);
+	return texture2D(tex_tone, vec2((t + 0.5) / TONE_SIZE, 0.5)).r;
+}
+
+vec3 apply_clut(vec3 rgb)
+{
+	float y = dot(rgb, vec3(0.299, 0.587, 0.114));
+	vec2 uv = vec2(dot(rgb, vec3(-0.168736, -0.331264, 0.5)),
+	               dot(rgb, vec3(0.5, -0.418688, -0.081312)));
+	vec3 p = clamp(rgb, 0.0, 1.0) * (CLUT_SIZE - 1.0);
+	float r0 = min(floor(p.r), CLUT_SIZE - 2.0);
+	vec2 tc = vec2((r0 * CLUT_SIZE + p.b + 0.5) / (CLUT_SIZE * CLUT_SIZE),
+	               (p.g + 0.5) / CLUT_SIZE);
+	vec2 d0 = texture2D(tex_clut, tc).rg;
+	vec2 d1 = texture2D(tex_clut, tc + vec2(1.0 / CLUT_SIZE, 0.0)).rg;
+	uv += (mix(d0, d1, p.r - r0) * 255.0 - 128.0) * clut_lsb * clut_strength;
+	return vec3(y + 1.402 * uv.y,
+	            y - 0.344136 * uv.x - 0.714136 * uv.y,
+	            y + 1.772 * uv.x);
 }
 
 void main(void)
@@ -302,8 +338,15 @@ void main(void)
 	rgb.g = apply_contrast(rgb.g);
 	rgb.b = apply_contrast(rgb.b);
 
-	/* Apply gamma after colour correction */
-	rgb = pow(rgb, vec3(gamma));
+	/* Apply the tone curve, or the gamma, after colour correction */
+	if (tone_enable > 0.5)
+		rgb = vec3(apply_tone(rgb.r), apply_tone(rgb.g), apply_tone(rgb.b));
+	else
+		rgb = pow(rgb, vec3(gamma));
+
+	/* Colour lookup table on the tone mapped RGB */
+	if (clut_strength > 0.0)
+		rgb = clamp(apply_clut(rgb), 0.0, 1.0);
 
 #if defined (SWAP_BLUE)
 	gl_FragColor = vec4(rgb.bgr, 1.0);
