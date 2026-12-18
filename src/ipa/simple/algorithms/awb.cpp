@@ -59,12 +59,21 @@ void Awb::process(IPAContext &context,
 		return;
 
 	/*
+	 * The colour sums leave out (nearly) saturated blocks. If hardly any
+	 * block is left, the scene is mostly clipped: keep the previous gains
+	 * instead of balancing on a few pixels.
+	 */
+	const uint64_t nSampled = std::accumulate(
+		histogram.begin(), histogram.end(), uint64_t(0));
+	const uint64_t nPixels = stats->sumCount_;
+	if (nPixels < nSampled / 16)
+		return;
+
+	/*
 	 * Black level must be subtracted to get the correct AWB ratios, they
 	 * would be off if they were computed from the whole brightness range
 	 * rather than from the sensor range.
 	 */
-	const uint64_t nPixels = std::accumulate(
-		histogram.begin(), histogram.end(), uint64_t(0));
 	const uint64_t offset = blackLevel * nPixels;
 	const uint64_t minValid = 1;
 	/*

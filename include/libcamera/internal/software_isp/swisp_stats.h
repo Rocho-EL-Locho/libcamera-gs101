@@ -28,9 +28,14 @@ struct SwIspStats {
 	 */
 	bool valid;
 	/**
-	 * \brief Sums of colour channels of all the sampled pixels
+	 * \brief Sums of colour channels of the sampled pixels, without 2x2
+	 *        blocks that have a (nearly) saturated channel
 	 */
 	RGB<uint64_t> sum_;
+	/**
+	 * \brief Number of sampled 2x2 blocks included in sum_
+	 */
+	uint64_t sumCount_;
 	/**
 	 * \brief Number of bins in the yHistogram
 	 */
