@@ -9,7 +9,8 @@
  * The lens codes of infinity and macro come from the tuning file.
  *
  * The statistics come every fourth frame. The lens moves right after a
- * statistics frame, the next statistics frame shows the new position.
+ * statistics frame and has three frames (about 200 ms) to settle before the
+ * next one (AK7377 settles in a few ms), so every statistics frame counts.
  */
 
 #include "af.h"
@@ -40,6 +41,7 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 	fineSteps_ = tuningData["fineSteps"].get<unsigned int>(fineSteps_);
 	rescanContrast_ = tuningData["rescanContrast"].get<double>(rescanContrast_);
 	rescanLuma_ = tuningData["rescanLuma"].get<double>(rescanLuma_);
+	rescanFrames_ = tuningData["rescanFrames"].get<unsigned int>(rescanFrames_);
 
 	context.ctrlMap[&controls::AfMode] =
 		ControlInfo(controls::AfModeValues, controls::AfModeContinuous);
@@ -141,8 +143,6 @@ void Af::moveTo(IPAContext &context, int32_t position)
 	position_ = std::clamp(position, lens.min, lens.max);
 	context.activeState.lens.position = position_;
 	context.activeState.lens.valid = true;
-	/* The next statistics frame may still be exposed during the move */
-	settle_ = true;
 }
 
 /* Lens code of the contrast maximum, parabola through the best three */
@@ -185,12 +185,6 @@ void Af::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 
 	if (!stats->valid || !stats->aeValid || phase_ == Phase::Idle)
 		return;
-
-	/* One statistics period for the lens to settle after a move */
-	if (settle_) {
-		settle_ = false;
-		return;
-	}
 
 	double luma;
 	const double contrast = measure(stats, &luma);

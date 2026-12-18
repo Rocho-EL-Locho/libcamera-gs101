@@ -53,9 +53,9 @@ private:
 	float macroDioptres_ = 10.0f;	/* closest focus distance in dioptres */
 	unsigned int coarseSteps_ = 12;
 	unsigned int fineSteps_ = 6;
-	double rescanContrast_ = 0.7;	/* fraction of the focused contrast */
+	double rescanContrast_ = 0.6;	/* fraction of the focused contrast */
 	double rescanLuma_ = 0.3;	/* relative luminance change */
-	unsigned int rescanFrames_ = 3;	/* statistics periods in a row */
+	unsigned int rescanFrames_ = 5;	/* statistics periods in a row */
 
 	/* State */
 	bool enabled_ = false;
@@ -68,7 +68,6 @@ private:
 	double focusedContrast_ = 0.0;
 	double focusedLuma_ = 0.0;
 	unsigned int changed_ = 0;
-	bool settle_ = false;
 };
 
 } /* namespace ipa::soft::algorithms */
