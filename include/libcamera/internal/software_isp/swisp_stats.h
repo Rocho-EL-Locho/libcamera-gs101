@@ -98,9 +98,9 @@ struct SwIspStats {
 	static constexpr unsigned int kAfGridHeight = 12;
 	static constexpr unsigned int kAfZones = kAfGridWidth * kAfGridHeight;
 	/**
-	 * \brief Contrast per zone: sums of the squared differences of
-	 * same-colour neighbours (two pixels apart, 8 bit) on the sampled lines
-	 * at full horizontal resolution, and their counts. Valid with aeValid.
+	 * \brief Focus value per zone: energy of the gAF band-pass filters on
+	 * the 2x2 block luminance (sum of four 8-bit values) of the sampled
+	 * line pairs, and the number of blocks. Valid with aeValid.
 	 */
 	std::array<uint64_t, kAfZones> afSharp;
 	std::array<uint32_t, kAfZones> afCount;

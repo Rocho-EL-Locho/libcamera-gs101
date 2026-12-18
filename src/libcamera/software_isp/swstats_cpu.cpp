@@ -314,8 +314,7 @@ void SwStatsCpu::statsBGGR10PLine0(const uint8_t *src[], SwIspStats &stats)
 	}
 
 	if (aeGrid_) {
-		accumulateAf(stats, src0, widthInBytes);
-		accumulateAf(stats, src1, widthInBytes);
+		accumulateAf(stats, src0, src1, widthInBytes);
 	}
 
 	SWSTATS_FINISH_LINE_STATS()
@@ -347,8 +346,7 @@ void SwStatsCpu::statsGBRG10PLine0(const uint8_t *src[], SwIspStats &stats)
 	}
 
 	if (aeGrid_) {
-		accumulateAf(stats, src0, widthInBytes);
-		accumulateAf(stats, src1, widthInBytes);
+		accumulateAf(stats, src0, src1, widthInBytes);
 	}
 
 	SWSTATS_FINISH_LINE_STATS()
@@ -751,24 +749,52 @@ void SwStatsCpu::setAeRow(unsigned int y)
 }
 
 /*
- * Contrast of one packed 10-bit line (MSB bytes, 8 bit): squared differences
- * of the same-colour neighbours two pixels apart, summed per grid zone. Like
- * the contrast AF statistics of a hardware ISP, at full resolution.
+ * Focus value of one line pair of packed 10-bit data, like Google's gAF
+ * (libg3a, gaf_rear_normal tuning): the luminance of each 2x2 block (8-bit
+ * MSBs) runs through the two band-pass biquads of the tuning along the
+ * line, the energies of both outputs add up per grid zone. That the filters
+ * run on the luminance of the line is an assumption (REA K.6d, section 10).
  */
-void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line, unsigned int widthInBytes)
+void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uint8_t *line1,
+			      unsigned int widthInBytes)
 {
+	/* y[n] = b0 x[n] + b2 x[n-2] - a1 y[n-1] - a2 y[n-2], b1 = 0, b2 = -b0 */
+	static constexpr float kA1[2] = { -1.3642f, -0.8725f };
+	static constexpr float kA2[2] = { 0.7548f, 0.6809f };
+	static constexpr float kB0[2] = { 0.1226f, 0.3366f };
+	/* Skip the start-up of the filters at the left edge */
+	static constexpr unsigned int kWarmup = 16;
+
 	const unsigned int groups = std::min<size_t>(widthInBytes / 5, afZoneX_.size());
+	float x1 = 0.0f, x2 = 0.0f;
+	float y1[2] = {}, y2[2] = {};
+	unsigned int n = 0;
 
-	for (unsigned int i = 0; i + 1 < groups; i++) {
-		const uint8_t *p = line + 5 * i;
-		const int d0 = p[0] - p[2];
-		const int d1 = p[1] - p[3];
-		const int d2 = p[2] - p[5];
-		const int d3 = p[3] - p[6];
+	for (unsigned int i = 0; i < groups; i++) {
+		const uint8_t *p0 = line0 + 5 * i;
+		const uint8_t *p1 = line1 + 5 * i;
 		const unsigned int zone = afRow_ + afZoneX_[i];
+		/* Two 2x2 blocks per group of four pixels */
+		const float blocks[2] = {
+			static_cast<float>(p0[0] + p0[1] + p1[0] + p1[1]),
+			static_cast<float>(p0[2] + p0[3] + p1[2] + p1[3]),
+		};
 
-		stats.afSharp[zone] += d0 * d0 + d1 * d1 + d2 * d2 + d3 * d3;
-		stats.afCount[zone] += 4;
+		for (float x : blocks) {
+			float e = 0.0f;
+			for (unsigned int f = 0; f < 2; f++) {
+				const float y = kB0[f] * (x - x2) - kA1[f] * y1[f] - kA2[f] * y2[f];
+				y2[f] = y1[f];
+				y1[f] = y;
+				e += y * y;
+			}
+			x2 = x1;
+			x1 = x;
+			if (++n > kWarmup) {
+				stats.afSharp[zone] += static_cast<uint64_t>(e);
+				stats.afCount[zone]++;
+			}
+		}
 	}
 }
 

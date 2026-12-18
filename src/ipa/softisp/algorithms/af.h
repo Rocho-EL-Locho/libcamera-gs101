@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <utility>
 #include <vector>
 
 #include "algorithm.h"
@@ -31,31 +32,50 @@ public:
 private:
 	enum class Phase {
 		Idle,		/* manual mode or nothing to do */
-		Coarse,		/* sweep from infinity towards macro */
+		Coarse,		/* hill climbing with the coarse steps */
 		Fine,		/* small steps around the coarse peak */
-		Focused,	/* watch the scene, rescan when it changes */
+		Focused,	/* watch the scene, search again when it changes */
 	};
 
 	struct Sample {
-		int32_t position;
-		double contrast;
+		int position;	/* logical lens position */
+		double fv;
 	};
 
 	double measure(const SwIspStats *stats, double *luma) const;
-	void startScan(IPAContext &context);
-	void moveTo(IPAContext &context, int32_t position);
-	int32_t peak(const std::vector<Sample> &samples) const;
-	float dioptres(int32_t position) const;
+	int coarseStep(int position) const;
+	void startSearch(IPAContext &context);
+	void startFine(IPAContext &context);
+	void moveTo(IPAContext &context, int position);
+	int32_t dac(int position) const;
+	float dioptres(int position) const;
+	static int peak(const std::vector<Sample> &samples);
 
-	/* Tuning */
-	int32_t infinity_ = 0;		/* lens code at infinity focus */
-	int32_t macro_ = 1023;		/* lens code at the closest focus */
-	float macroDioptres_ = 10.0f;	/* closest focus distance in dioptres */
-	unsigned int coarseSteps_ = 12;
-	unsigned int fineSteps_ = 6;
-	double rescanContrast_ = 0.6;	/* fraction of the focused contrast */
-	double rescanLuma_ = 0.3;	/* relative luminance change */
-	unsigned int rescanFrames_ = 5;	/* statistics periods in a row */
+	/*
+	 * Tuning. Logical lens positions (gAF actuator tuning): 0..range_,
+	 * calibrated macro and infinity at macroLogical_ and infinityLogical_.
+	 */
+	int32_t infinityDac_ = 0;
+	int32_t macroDac_ = 4095;
+	int range_ = 324;
+	int macroLogical_ = 14;
+	int infinityLogical_ = 296;
+	float macroDistance_ = 0.105f;		/* metres at macroLogical_ */
+	int searchMin_ = 30;
+	int searchMax_ = 310;
+	int start_ = 200;
+	int centre_ = 215;
+	std::vector<std::pair<int, int>> coarseZones_;	/* from position, step */
+	double riseRatio_ = 1.005;
+	double fallRatio_ = 0.995;
+	double stop2_ = 0.90;			/* two points below this of the peak */
+	double stop3_ = 0.85;			/* three points below this */
+	int fineStep_ = 4;
+	int fineOver_ = 3;
+	double fineDrop_ = 0.04;
+	double sceneChange_ = 0.20;		/* relative FV change ... */
+	unsigned int sceneFrames_ = 5;		/* ... over this many statistics */
+	double lumaChange_ = 0.3;
 
 	/* State */
 	bool enabled_ = false;
@@ -63,9 +83,12 @@ private:
 	int32_t state_;
 	Phase phase_ = Phase::Idle;
 	std::vector<Sample> samples_;
-	int32_t position_ = 0;
-	int32_t step_ = 0;
-	double focusedContrast_ = 0.0;
+	int position_ = 0;
+	int direction_ = 1;
+	bool reversed_ = false;
+	int origin_ = 0;
+	int fineEnd_ = 0;
+	double focusedFv_ = 0.0;
 	double focusedLuma_ = 0.0;
 	unsigned int changed_ = 0;
 };

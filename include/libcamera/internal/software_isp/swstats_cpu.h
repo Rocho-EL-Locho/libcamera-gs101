@@ -112,7 +112,8 @@ private:
 	void accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
 			  unsigned int gr, unsigned int gb, unsigned int b);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
-	void accumulateAf(SwIspStats &stats, const uint8_t *line, unsigned int widthInBytes);
+	void accumulateAf(SwIspStats &stats, const uint8_t *line0, const uint8_t *line1,
+			  unsigned int widthInBytes);
 
 	processFrameFn processFrame_;
 
