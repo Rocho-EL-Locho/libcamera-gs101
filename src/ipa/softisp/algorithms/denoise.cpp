@@ -43,9 +43,17 @@ namespace ipa::softisp::algorithms {
  *         value: [ 1.0, 1.0 ]
  *         guide: 2.0
  *         range: 3.0
+ *       # Temporal noise reduction: minimum weight of the current frame over
+ *       # the total gain (1 = off), the noise of the local mean difference
+ *       # against the raw noise, and the motion range in those sigmas
+ *       temporal:
+ *         gain: [ 1.0, 64.0 ]
+ *         value: [ 0.4, 0.4 ]
+ *         scale: 0.25
+ *         motion: [ 1.0, 3.0 ]
  *
- * A strength of 0 turns the noise reduction off, without 'chroma' there is no
- * chroma noise reduction.
+ * A strength of 0 turns the noise reduction off, without 'chroma' or
+ * 'temporal' there is no chroma or temporal noise reduction.
  */
 int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
 {
@@ -78,6 +86,26 @@ int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningD
 			LOG(IPASoftDenoise, Error) << "Chroma 'guide' and 'range' must be positive";
 			return -EINVAL;
 		}
+	}
+
+	if (tuningData.contains("temporal")) {
+		const ValueNode &temporal = tuningData["temporal"];
+		if (parseTable(temporal, temporalGains_, temporalCurrent_) ||
+		    std::any_of(temporalCurrent_.begin(), temporalCurrent_.end(),
+				[](double v) { return v > 1.0; })) {
+			LOG(IPASoftDenoise, Error) << "Invalid 'temporal', values must be in [0, 1]";
+			return -EINVAL;
+		}
+		temporalScale_ = temporal["scale"].get<double>(0.25);
+		std::vector<double> motion = temporal["motion"].get<std::vector<double>>().value_or(utils::defopt);
+		if (motion.size() != 2 || motion[0] < 0.0 || motion[1] <= motion[0] ||
+		    temporalScale_ <= 0.0) {
+			LOG(IPASoftDenoise, Error)
+				<< "Invalid temporal 'scale' or 'motion', expected [ low, high ]";
+			return -EINVAL;
+		}
+		motionLow_ = motion[0];
+		motionHigh_ = motion[1];
 	}
 
 	return 0;
@@ -128,17 +156,26 @@ void Denoise::prepare(IPAContext &context,
 	params->denoiseOffset = offset * k2;
 	params->denoiseRbScale = rbFactor_ * rbFactor_;
 
+	params->noiseSlope = slope;
+	params->noiseOffset = offset;
+
 	if (!chromaGains_.empty()) {
-		params->chromaSlope = slope;
-		params->chromaOffset = offset;
 		params->chromaGuide = chromaGuide_;
 		params->chromaRange = chromaRange_;
 		params->chromaStrength = interpolate(chromaGains_, chromaStrengths_, gain);
 	}
 
+	if (!temporalGains_.empty()) {
+		params->tnrCurrent = interpolate(temporalGains_, temporalCurrent_, gain);
+		params->tnrScale = temporalScale_;
+		params->tnrMotionLow = motionLow_;
+		params->tnrMotionHigh = motionHigh_;
+	}
+
 	LOG(IPASoftDenoise, Debug)
 		<< "Gain " << gain << ", strength " << std::sqrt(k2)
-		<< ", chroma " << params->chromaStrength;
+		<< ", chroma " << params->chromaStrength
+		<< ", temporal " << params->tnrCurrent;
 }
 
 REGISTER_IPA_ALGORITHM(Denoise, "Denoise")

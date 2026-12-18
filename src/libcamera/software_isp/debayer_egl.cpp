@@ -293,7 +293,7 @@ int DebayerEGL::initBayerShaders(PixelFormat inputFormat, PixelFormat outputForm
 
 	std::vector<std::string> passEnv;
 	egl_.pushEnv(passEnv, "#version 100");
-	if (denoise_ && initDenoiseShader(passEnv))
+	if (denoise_ && (initDenoiseShader(passEnv) || initTnrShader(passEnv)))
 		return -ENODEV;
 
 	chroma_ = denoise_ && chromaSupported_;
@@ -362,6 +362,21 @@ int DebayerEGL::initChromaShaders(const std::vector<std::string> &shaderEnv)
 	cbTexIn_ = glGetUniformLocation(cbProgramId_, "tex_in");
 	cbStep_ = glGetUniformLocation(cbProgramId_, "tex_step");
 	cbModel_ = glGetUniformLocation(cbProgramId_, "cn_model");
+
+	return 0;
+}
+
+int DebayerEGL::initTnrShader(const std::vector<std::string> &shaderEnv)
+{
+	if (initPassProgram(tnrProgramId_, tnr_frag, shaderEnv))
+		return -ENODEV;
+
+	tnrTexCur_ = glGetUniformLocation(tnrProgramId_, "tex_cur");
+	tnrTexPrev_ = glGetUniformLocation(tnrProgramId_, "tex_prev");
+	tnrTexSize_ = glGetUniformLocation(tnrProgramId_, "tex_size");
+	tnrBlackLevel_ = glGetUniformLocation(tnrProgramId_, "black_level");
+	tnrModel_ = glGetUniformLocation(tnrProgramId_, "tnr_model");
+	tnrMotion_ = glGetUniformLocation(tnrProgramId_, "tnr_motion");
 
 	return 0;
 }
@@ -537,7 +552,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	 * To simultaneously sample multiple textures we need to use multiple
 	 * texture units
 	 */
-	glUniform1i(textureUniformBayerDataIn_, denoise_ ? dnImage_->texture_unit_uniform_id_
+	glUniform1i(textureUniformBayerDataIn_, denoise_ ? bayerImage_->texture_unit_uniform_id_
 						       : eglImageIn.texture_unit_uniform_id_);
 
 	/*
@@ -966,7 +981,7 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
 	}
 
 	glUseProgram(cqProgramId_);
-	glUniform1i(cqTexIn_, dnImage_->texture_unit_uniform_id_);
+	glUniform1i(cqTexIn_, bayerImage_->texture_unit_uniform_id_);
 	glUniform2f(cqTexSize_, width_, height_);
 	glUniform2f(cqFirstRed_, firstRed_x_, firstRed_y_);
 	glUniform1f(cqBlackLevel_, params.blackLevel[1]);
@@ -974,7 +989,7 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
 		return -ENODEV;
 
 	glUseProgram(cbProgramId_);
-	glUniform4f(cbModel_, params.chromaSlope, params.chromaOffset,
+	glUniform4f(cbModel_, params.noiseSlope, params.noiseOffset,
 		    0.5f / (params.chromaGuide * params.chromaGuide),
 		    0.5f / (params.chromaRange * params.chromaRange));
 
@@ -986,6 +1001,42 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
 	glUniform1i(cbTexIn_, chromaB_->texture_unit_uniform_id_);
 	glUniform2f(cbStep_, 0.0f, 1.0f / chromaA_->height_);
 	return drawPass(cbProgramId_, *chromaA_);
+}
+
+/*
+ * Temporal noise reduction: blend the noise reduced frame with the previous
+ * result where nothing moved, into the other of two textures. Without a valid
+ * previous result (first frame, after a pause) the current frame passes.
+ */
+int DebayerEGL::tnrGPU(const DebayerParams &params)
+{
+	for (unsigned int i = 0; i < 2; i++) {
+		if (tnrImage_[i])
+			continue;
+		tnrImage_[i] = std::make_unique<eGLImage>(GL_RGBA, width_, height_, width_ * 4,
+							  GL_TEXTURE9 + i, 9 + i);
+		egl_.createTexture2D(*tnrImage_[i], nullptr, GL_NEAREST);
+		tnrValid_ = false;
+	}
+
+	eGLImage &prev = tnrValid_ ? *tnrImage_[tnrIndex_] : *dnImage_;
+	tnrIndex_ ^= 1;
+	eGLImage &out = *tnrImage_[tnrIndex_];
+
+	glUseProgram(tnrProgramId_);
+	glUniform1i(tnrTexCur_, dnImage_->texture_unit_uniform_id_);
+	glUniform1i(tnrTexPrev_, prev.texture_unit_uniform_id_);
+	glUniform2f(tnrTexSize_, width_, height_);
+	glUniform1f(tnrBlackLevel_, params.blackLevel[1]);
+	glUniform4f(tnrModel_, params.noiseSlope, params.noiseOffset, params.tnrScale,
+		    params.tnrCurrent);
+	glUniform2f(tnrMotion_, params.tnrMotionLow, params.tnrMotionHigh);
+	if (drawPass(tnrProgramId_, out))
+		return -ENODEV;
+
+	tnrValid_ = true;
+	bayerImage_ = &out;
+	return 0;
 }
 
 int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
@@ -1000,8 +1051,18 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (!eglImageOut)
 		return -ENOMEM;
 
-	if (denoise_ && denoiseGPU(*eglImageIn, params))
-		return -ENODEV;
+	if (denoise_) {
+		if (denoiseGPU(*eglImageIn, params))
+			return -ENODEV;
+
+		bayerImage_ = dnImage_.get();
+		if (params.tnrCurrent < 1.0f) {
+			if (tnrGPU(params))
+				return -ENODEV;
+		} else {
+			tnrValid_ = false;
+		}
+	}
 
 	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(params))
 		return -ENODEV;
@@ -1119,8 +1180,12 @@ void DebayerEGL::stop()
 	dnImage_.reset();
 	chromaA_.reset();
 	chromaB_.reset();
+	tnrImage_[0].reset();
+	tnrImage_[1].reset();
+	tnrValid_ = false;
+	bayerImage_ = nullptr;
 
-	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_ }) {
+	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_, &tnrProgramId_ }) {
 		if (*id)
 			glDeleteProgram(*id);
 		*id = 0;

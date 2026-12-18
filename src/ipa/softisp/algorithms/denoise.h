@@ -44,6 +44,12 @@ private:
 	std::vector<double> chromaStrengths_;
 	double chromaGuide_;
 	double chromaRange_;
+
+	std::vector<double> temporalGains_;
+	std::vector<double> temporalCurrent_;
+	double temporalScale_;
+	double motionLow_;
+	double motionHigh_;
 };
 
 } /* namespace ipa::softisp::algorithms */
