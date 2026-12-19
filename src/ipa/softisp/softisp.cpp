@@ -6,6 +6,7 @@
  */
 
 #include <chrono>
+#include <cmath>
 #include <stdint.h>
 #include <sys/mman.h>
 
@@ -27,7 +28,6 @@
 #include "libcamera/internal/yaml_parser.h"
 
 #include "algorithms/adjust.h"
-#include "libipa/agc.h"
 #include "libipa/camera_sensor_helper.h"
 
 #include "module.h"
@@ -188,6 +188,21 @@ int IPASoftIsp::init(const IPASettings &settings,
 	ControlInfoMap::Map ctrlMap = context_.ctrlMap;
 	*ipaControls = ControlInfoMap(std::move(ctrlMap), controls::controls);
 
+	/*
+	 * Check if the sensor driver supports the controls required by the
+	 * AGC. Don't save the min and max control values yet, as e.g. the
+	 * limits for V4L2_CID_EXPOSURE depend on the configured sensor mode.
+	 */
+	if (sensorControls.find(V4L2_CID_EXPOSURE) == sensorControls.end()) {
+		LOG(IPASoftIsp, Error) << "Don't have exposure control";
+		return -EINVAL;
+	}
+
+	if (sensorControls.find(V4L2_CID_ANALOGUE_GAIN) == sensorControls.end()) {
+		LOG(IPASoftIsp, Error) << "Don't have gain control";
+		return -EINVAL;
+	}
+
 	return 0;
 }
 
@@ -196,16 +211,59 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
 	context_.sensorControls = configInfo.sensorControls;
 	context_.sensorInfo = configInfo.sensorInfo;
 
+	const ControlInfo &exposureInfo = context_.sensorControls.find(V4L2_CID_EXPOSURE)->second;
+	const ControlInfo &gainInfo = context_.sensorControls.find(V4L2_CID_ANALOGUE_GAIN)->second;
+
 	/* Clear the IPA context before the streaming session. */
 	context_.configuration = {};
 	context_.activeState = {};
 	context_.frameContexts.clear();
+
+	auto &agc = context_.configuration.agc;
+	agc.lineDuration = context_.sensorInfo.minLineLength * 1.0s / context_.sensorInfo.pixelRate;
+	agc.exposureMin = exposureInfo.min().get<int32_t>();
+	agc.exposureMax = exposureInfo.max().get<int32_t>();
+	if (!agc.exposureMin) {
+		LOG(IPASoftIsp, Warning) << "Minimum exposure is zero, that can't be linear";
+		agc.exposureMin = 1;
+	}
+
+	int32_t againMin = gainInfo.min().get<int32_t>();
+	int32_t againMax = gainInfo.max().get<int32_t>();
+	int32_t againDef = gainInfo.def().get<int32_t>();
+
+	const CameraSensorHelper *camHelper = context_.camHelper.get();
+	if (camHelper) {
+		agc.againMin = camHelper->gain(againMin);
+		agc.againMax = camHelper->gain(againMax);
+		agc.again10 = std::max(agc.againMin, 1.0);
+		/*
+		 * The minimum gain step must reflect what the sensor can
+		 * actually resolve. Deriving it from a fraction of the gain
+		 * range yields a huge step for sensors with a wide range.
+		 * Sample the step at both ends of the range and take the
+		 * smaller one, so that non-uniform gain models are covered.
+		 */
+		agc.againMinStep = std::min(
+			std::abs(camHelper->gain(againMin + 1) - camHelper->gain(againMin)),
+			std::abs(camHelper->gain(againMax) - camHelper->gain(againMax - 1)));
+	} else {
+		agc.againMax = againMax;
+		agc.again10 = againDef;
+		agc.againMin = againMin;
+		agc.againMinStep = 1.0;
+	}
 
 	for (const auto &algo : algorithms()) {
 		int ret = algo->configure(context_, configInfo);
 		if (ret)
 			return ret;
 	}
+
+	LOG(IPASoftIsp, Info)
+		<< "Exposure " << agc.exposureMin << "-" << agc.exposureMax
+		<< ", gain " << agc.againMin << "-" << agc.againMax
+		<< " (" << agc.againMinStep << ")";
 
 	*ipaControls = { ControlInfoMap::Map(context_.ctrlMap), controls::controls };
 
@@ -248,8 +306,19 @@ void IPASoftIsp::processStats(const uint32_t frame,
 {
 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
 
-	std::tie(frameContext.sensor.exposure, frameContext.sensor.gain) =
-		agc::extractControls(sensorControls, context_.camHelper.get());
+	const CameraSensorHelper *camHelper = context_.camHelper.get();
+
+	/* Sanity check */
+	if (!sensorControls.contains(V4L2_CID_EXPOSURE) ||
+	    !sensorControls.contains(V4L2_CID_ANALOGUE_GAIN)) {
+		LOG(IPASoftIsp, Error) << "Control(s) missing";
+		return;
+	}
+
+	frameContext.sensor.exposure =
+		sensorControls.get(V4L2_CID_EXPOSURE).get<int32_t>();
+	int32_t again = sensorControls.get(V4L2_CID_ANALOGUE_GAIN).get<int32_t>();
+	frameContext.sensor.gain = camHelper ? camHelper->gain(again) : again;
 
 	/*
 	 * Statistics are gathered every kStatPerNumFrames frames
@@ -265,8 +334,12 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	metadataReady.emit(frame, metadata);
 
 	ControlList ctrls(context_.sensorControls);
-	agc::prepareControls(ctrls, context_.camHelper.get(),
-			     frameContext.agc.exposure, frameContext.agc.gain);
+
+	auto &againNew = frameContext.sensor.gain;
+	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
+	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+		  static_cast<int32_t>(camHelper ? camHelper->gainCode(againNew) : againNew));
+
 	setSensorControls.emit(ctrls);
 }
 
