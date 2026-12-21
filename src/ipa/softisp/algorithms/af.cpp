@@ -35,9 +35,8 @@
  * search. The first statistics after the start are skipped while the lens
  * powers up and settles (frame_wait_coarse_scan_start), and after a jump the
  * defocus has to move with the lens, else the search falls back to the
- * contrast. Not Android: the thresholds in DAC steps are own values, the gAF
- * PD logic (focus_rate_table, confidence per gain, skip_fine_scan_threshold)
- * still needs reverse engineering.
+ * contrast. These thresholds in DAC steps are own values. With a "gaf" section
+ * in the pdaf tuning the decisions of gAF replace them (GafPd).
  *
  * Not Android: no phase detection (the PD data of the GN1 would force the
  * CSIS to 8 bits without the PDP behind it), no face/gyro logic.
@@ -93,6 +92,8 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 		startFrames_ = pd["startFrames"].get<unsigned int>(startFrames_);
 		pdSkipFine_ = pd["skipFineConfidence"].get<double>(pdSkipFine_);
 		pdSkipTiles_ = pd["skipFineTiles"].get<unsigned int>(pdSkipTiles_);
+		if (pd.contains("gaf") && gaf_.init(pd["gaf"]))
+			return -EINVAL;
 	}
 
 	std::vector<int> from = tuningData["coarseFrom"].get<std::vector<int>>()
@@ -267,6 +268,7 @@ void Af::startSearch(IPAContext &context)
 	/* Phase detection first, from the current position */
 	pdMisses_ = 0;
 	pdJumps_ = 0;
+	gaf_.reset();
 	phase_ = Phase::Pd;
 	state_ = controls::AfStateScanning;
 	moveTo(context, position_);
@@ -292,26 +294,99 @@ void Af::startFine(IPAContext &context)
 {
 	const int centre = peak(samples_);
 
-	startFineAt(context, centre, coarseStep(centre));
+	startFineAt(context, centre, coarseStep(centre), fineStep_, fineOver_);
 }
 
-void Af::startFineAt(IPAContext &context, int centre, int span)
+void Af::startFineAt(IPAContext &context, int centre, int span, int step, int over)
 {
 	aeRef_ = false;
 	samples_.clear();
 	fineSum_ = 0.0;
 	fineCount_ = 0;
 	phase_ = Phase::Fine;
-	fineEnd_ = std::min(centre + span + fineOver_ * fineStep_, searchMax_);
+	fineStepNow_ = step;
+	fineEnd_ = std::min(centre + span + over * step, searchMax_);
 	moveTo(context, std::max(centre - span, searchMin_));
 }
 
 /* Logical position of an actuator code, the inverse of dac() */
-int Af::logical(double code) const
+double Af::logicalExact(double code) const
 {
 	const double slope = static_cast<double>(infinityLogical_ - macroLogical_) /
 			     (infinityDac_ - macroDac_);
-	return std::lround(macroLogical_ + (code - macroDac_) * slope);
+	return macroLogical_ + (code - macroDac_) * slope;
+}
+
+int Af::logical(double code) const
+{
+	return std::lround(logicalExact(code));
+}
+
+GafPd::Input Af::gafInput(const PdafClient::Estimate &e,
+			  const IPAFrameContext &frameContext) const
+{
+	/* Without an estimate the confidence is 0 and the steps do not count */
+	return {
+		.steps = e.valid ? logicalExact(dac(position_) - e.defocus) - position_ : 0.0,
+		.confidence = e.valid ? e.confidence * 1000.0 : 0.0,
+		.position = position_,
+		.gain = frameContext.sensor.gain * frameContext.sensor.dgain,
+	};
+}
+
+/* Search with phase detection, decided like gAF does */
+void Af::searchGaf(IPAContext &context, const PdafClient::Estimate &e,
+		   const IPAFrameContext &frameContext)
+{
+	GafPd::Result r = gaf_.search(gafInput(e, frameContext));
+	const int target = std::clamp(r.target, searchMin_, searchMax_);
+
+	LOG(IPASoftAf, Debug) << "PD at " << position_ << ": defocus " << e.defocus
+			      << " DAC, confidence " << e.confidence << ", " << e.tiles
+			      << " tiles, steps " << gaf_.steps() << ", factor "
+			      << gaf_.factor() << " -> action " << static_cast<int>(r.action)
+			      << " target " << target;
+
+	/* The lens cannot get any closer at the end of its range */
+	if (r.action == GafPd::Action::Move && target == position_)
+		r.action = GafPd::Action::Focused;
+
+	switch (r.action) {
+	case GafPd::Action::Hold:
+		break;
+	case GafPd::Action::Move:
+		moveTo(context, target);
+		pdWait_ = 1;
+		break;
+	case GafPd::Action::Focused:
+		endSearch(context, target, controls::AfStateFocused);
+		break;
+	case GafPd::Action::FineScan:
+		startFineAt(context, target, 2 * r.step, r.step, 0);
+		break;
+	case GafPd::Action::GiveUp:
+		startCoarse(context);
+		break;
+	}
+}
+
+/* Frame duration in ms, 0 if it is not known */
+double Af::frameDuration(const IPAContext &context, const IPAFrameContext &frameContext)
+{
+	const auto &agc = context.configuration.agc;
+
+	if (!agc.vblankDefault)
+		return 0.0;
+	const int32_t height = agc.frameLengthDefault - *agc.vblankDefault;
+	return agc.lineDuration.get<std::milli>() * (height + frameContext.sensor.vblank);
+}
+
+/* Time between two statistics, which come with every second frame */
+double Af::statsInterval(const IPAContext &context, const IPAFrameContext &frameContext)
+{
+	const double ms = frameDuration(context, frameContext);
+
+	return 2.0 * (ms > 0.0 ? ms : 1000.0 / 30.0);
 }
 
 PdafClient::Estimate Af::pdEstimate(IPAContext &context, uint32_t frame,
@@ -321,11 +396,8 @@ PdafClient::Estimate Af::pdEstimate(IPAContext &context, uint32_t frame,
 	const double lineNs = agc.lineDuration.get<std::nano>();
 	PdafClient::FrameInfo info;
 
-	info.fps = 30;
-	if (agc.vblankDefault && lineNs > 0.0) {
-		const int32_t height = agc.frameLengthDefault - *agc.vblankDefault;
-		info.fps = std::lround(1e9 / (lineNs * (height + frameContext.sensor.vblank)));
-	}
+	const double frameMs = frameDuration(context, frameContext);
+	info.fps = frameMs > 0.0 ? std::lround(1000.0 / frameMs) : 30;
 	info.lensLogical = position_;
 	info.gain = frameContext.sensor.gain * frameContext.sensor.dgain;
 	info.exposureNs = lineNs * frameContext.sensor.exposure;
@@ -337,6 +409,7 @@ void Af::endSearch(IPAContext &context, int position, int32_t state)
 {
 	moveTo(context, position);
 	phase_ = Phase::Focused;
+	gaf_.reset();
 	focusedFv_ = 0.0;
 	state_ = state;
 }
@@ -470,10 +543,10 @@ void Af::process(IPAContext &context, const uint32_t frame,
 				     samples_[n - 1].fv < (1.0 - fineDrop_) * best &&
 				     samples_[n - 2].fv < (1.0 - fineDrop_) * best &&
 				     samples_[n - 3].fv >= samples_[n - 2].fv;
-		if (dropped || position_ + fineStep_ > fineEnd_)
+		if (dropped || position_ + fineStepNow_ > fineEnd_)
 			endSearch(context, peak(samples_), controls::AfStateFocused);
 		else
-			moveTo(context, position_ + fineStep_);
+			moveTo(context, position_ + fineStepNow_);
 		break;
 	}
 
@@ -487,6 +560,10 @@ void Af::process(IPAContext &context, const uint32_t frame,
 			break;
 		}
 		const PdafClient::Estimate e = pdEstimate(context, frame, frameContext);
+		if (gaf_.enabled()) {
+			searchGaf(context, e, frameContext);
+			break;
+		}
 		if (!e.valid) {
 			if (++pdMisses_ >= 2) {
 				LOG(IPASoftAf, Debug) << "No phase detection, contrast search";
@@ -510,7 +587,7 @@ void Af::process(IPAContext &context, const uint32_t frame,
 						      searchMin_, searchMax_),
 				  controls::AfStateFocused);
 		} else if (std::abs(e.defocus) <= pdInFocus_) {
-			startFineAt(context, position_, 2 * fineStep_);
+			startFineAt(context, position_, 2 * fineStep_, fineStep_, fineOver_);
 		} else if (pdJumps_ < pdMaxJumps_) {
 			/* The defocus is the current code minus the one in focus */
 			const int32_t from = dac(position_);
@@ -540,11 +617,18 @@ void Af::process(IPAContext &context, const uint32_t frame,
 			break;
 		if (pdaf_.available()) {
 			const PdafClient::Estimate e = pdEstimate(context, frame, frameContext);
-			if (e.valid && std::abs(e.defocus) > pdRefocus_)
-				pdOff_++;
-			else if (e.valid)
-				pdOff_ = 0;
-			if (pdOff_ >= 2) {
+			bool off;
+			if (gaf_.enabled()) {
+				off = gaf_.defocused(gafInput(e, frameContext),
+						     statsInterval(context, frameContext));
+			} else {
+				if (e.valid && std::abs(e.defocus) > pdRefocus_)
+					pdOff_++;
+				else if (e.valid)
+					pdOff_ = 0;
+				off = pdOff_ >= 2;
+			}
+			if (off) {
 				LOG(IPASoftAf, Debug) << "PD out of focus: defocus " << e.defocus;
 				startSearch(context);
 				break;

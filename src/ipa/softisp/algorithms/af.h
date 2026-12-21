@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "algorithm.h"
+#include "gaf_pd.h"
 #include "pdaf_client.h"
 
 namespace libcamera {
@@ -51,10 +52,19 @@ private:
 	void startFine(IPAContext &context);
 	void endSearch(IPAContext &context, int position, int32_t state);
 	void startCoarse(IPAContext &context);
-	void startFineAt(IPAContext &context, int centre, int span);
+	void startFineAt(IPAContext &context, int centre, int span, int step, int over);
+	double logicalExact(double dac) const;
 	int logical(double dac) const;
+	GafPd::Input gafInput(const PdafClient::Estimate &e,
+			      const IPAFrameContext &frameContext) const;
+	void searchGaf(IPAContext &context, const PdafClient::Estimate &e,
+		       const IPAFrameContext &frameContext);
 	PdafClient::Estimate pdEstimate(IPAContext &context, uint32_t frame,
 					const IPAFrameContext &frameContext);
+	static double frameDuration(const IPAContext &context,
+				    const IPAFrameContext &frameContext);
+	static double statsInterval(const IPAContext &context,
+				    const IPAFrameContext &frameContext);
 	void moveTo(IPAContext &context, int position);
 	int32_t dac(int position) const;
 	float dioptres(int position) const;
@@ -94,6 +104,7 @@ private:
 
 	/* Phase detection (PdafClient), thresholds in actuator DAC steps */
 	PdafClient pdaf_;
+	GafPd gaf_;			/* replaces the thresholds below */
 	double pdInFocus_ = 80.0;		/* fine search from here */
 	double pdRefocus_ = 200.0;		/* search again when focused */
 	unsigned int pdMaxJumps_ = 3;
@@ -121,6 +132,7 @@ private:
 	bool turned_ = false;		/* turned at the first end */
 	int origin_ = 0;
 	int fineEnd_ = 0;
+	int fineStepNow_ = 4;
 	double fvMin_ = 0.0;
 	double fvMax_ = 0.0;
 	double focusedFv_ = 0.0;

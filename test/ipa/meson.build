@@ -15,3 +15,11 @@ foreach test : ipa_test
 
     test(test['name'], exe, suite : 'ipa')
 endforeach
+
+if pipelines.contains('simple')
+    exe = executable('gaf_pd', ['gaf_pd.cpp', '../../src/ipa/softisp/algorithms/gaf_pd.cpp'],
+                     dependencies : [libcamera_private, libipa_dep],
+                     link_with : [test_libraries],
+                     include_directories : [test_includes_internal])
+    test('gaf_pd', exe, suite : 'ipa')
+endif
