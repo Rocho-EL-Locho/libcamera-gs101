@@ -50,6 +50,7 @@
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "flash_led.h"
 #include "stabilizer.h"
 
 namespace libcamera {
@@ -194,7 +195,8 @@ class SimplePipelineHandler;
 
 struct SimpleFrameInfo {
 	SimpleFrameInfo(uint32_t f, Request *r, bool m)
-		: frame(f), request(r), metadataRequired(m), metadataProcessed(false)
+		: frame(f), request(r), metadataRequired(m), metadataProcessed(false),
+		  flash(false)
 	{
 	}
 
@@ -202,6 +204,7 @@ struct SimpleFrameInfo {
 	Request *request;
 	bool metadataRequired;
 	bool metadataProcessed;
+	bool flash;	/* wait for an image lit by the flash */
 };
 
 class SimpleFrames
@@ -369,10 +372,31 @@ public:
 	Rectangle scalerCrop_;
 
 	std::unique_ptr<Stabilizer> stabilizer_;
+	std::unique_ptr<FlashLed> flashLed_;
 
 	void addControls();
+	void resetFlash();
 
 private:
+	/*
+	 * An image with flash: wait until its exposure is in effect, fire, wait
+	 * for the first frame that was lit from the first to the last line.
+	 */
+	enum class FlashPhase {
+		Idle,
+		Exposure,
+		Lit,
+	};
+
+	bool holdForFlash(const FrameBuffer *buffer);
+	void setFlash(int32_t mode, int32_t current);
+	void endFlash();
+
+	FlashPhase flashPhase_ = FlashPhase::Idle;
+	uint32_t flashSequence_ = 0;	/* first frame of the next phase */
+	int32_t torchCurrent_ = 0;	/* apart from the flash, 0 if off */
+	uint32_t sequenceOffset_ = 0;	/* sensor controls ahead of the requests */
+
 	void tryPipeline(unsigned int code, const Size &size);
 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
 
@@ -646,10 +670,14 @@ int SimpleCameraData::init()
 			swIsp_->ispStatsReady.connect(this, &SimpleCameraData::ispStatsReady);
 			swIsp_->metadataReady.connect(this, &SimpleCameraData::metadataReady);
 			swIsp_->setSensorControls.connect(this, &SimpleCameraData::setSensorControls);
+			swIsp_->setFlash.connect(this, &SimpleCameraData::setFlash);
 		}
 	}
 
+	/* Only the IPA knows when to use the flash and how to expose with it */
 	stabilizer_ = Stabilizer::create(sensor_.get());
+	if (swIsp_)
+		flashLed_ = FlashLed::create(sensor_.get());
 	addControls();
 
 	video_ = pipe->video(entities_.back().entity);
@@ -911,6 +939,99 @@ void SimpleCameraData::addControls()
 	controlInfo_ = ControlInfoMap(std::move(ctrls), controls::controls);
 }
 
+void SimpleCameraData::setFlash(int32_t mode, int32_t current)
+{
+	if (!flashLed_)
+		return;
+
+	if (mode == controls::draft::FlashModeSingle) {
+		flashLed_->prepare(current);
+		return;
+	}
+
+	/* A later request may already ask for this, let the flash finish */
+	torchCurrent_ = mode == controls::draft::FlashModeTorch ? current : 0;
+	if (flashPhase_ == FlashPhase::Idle)
+		endFlash();
+}
+
+/* Back to the torch or off */
+void SimpleCameraData::endFlash()
+{
+	flashPhase_ = FlashPhase::Idle;
+	if (torchCurrent_)
+		flashLed_->torch(torchCurrent_);
+	else
+		flashLed_->off();
+}
+
+void SimpleCameraData::resetFlash()
+{
+	torchCurrent_ = 0;
+	sequenceOffset_ = 0;
+	if (flashLed_)
+		endFlash();
+}
+
+/*
+ * Whether this frame comes too early for the request that is next in the queue.
+ * The flash lasts for several frames, so no exact timing is needed.
+ */
+bool SimpleCameraData::holdForFlash(const FrameBuffer *buffer)
+{
+	/*
+	 * Exposure and gain take two frames, and one until the IPA has answered.
+	 * The frames can have been longer in the dark, and the flash ends by
+	 * itself after a fixed time, so don't start it before they are short.
+	 */
+	static constexpr uint32_t kExposureFrames = 4;
+	/*
+	 * The next frame is being exposed while the flash starts, and the one
+	 * after that as well if it is exposed for all of the frame duration.
+	 */
+	static constexpr uint32_t kLitFrames = 3;
+
+	if (conversionQueue_.empty())
+		return false;
+	SimpleFrameInfo *info = frameInfo_.find(conversionQueue_.front().request->sequence());
+	if (!info || !info->flash)
+		return false;
+
+	const uint32_t sequence = buffer->metadata().sequence;
+	switch (flashPhase_) {
+	case FlashPhase::Idle:
+		swIsp_->prepareFlash(info->frame);
+		flashPhase_ = FlashPhase::Exposure;
+		flashSequence_ = sequence + kExposureFrames;
+		/* One more set of controls than requests */
+		if (!frameStartEmitter_)
+			sequenceOffset_++;
+		break;
+
+	case FlashPhase::Exposure:
+		if (sequence < flashSequence_)
+			break;
+		flashLed_->fire();
+		flashPhase_ = FlashPhase::Lit;
+		flashSequence_ = sequence + kLitFrames;
+		break;
+
+	case FlashPhase::Lit:
+		if (sequence < flashSequence_)
+			break;
+		LOG(SimplePipeline, Debug)
+			<< "Request " << info->frame << " with flash in frame " << sequence;
+		endFlash();
+		info->flash = false;
+		return false;
+	}
+
+	/* One more frame than requests */
+	if (frameStartEmitter_)
+		sequenceOffset_++;
+	return true;
+}
+
 void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
@@ -949,9 +1070,16 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 		SimpleFrameInfo *info = frameInfo_.find(outputs.request->sequence());
 		if (info)
 			info->metadataRequired = false;
+		if (info && info->flash && flashPhase_ != FlashPhase::Idle)
+			endFlash();
 		tryCompleteRequest(outputs.request);
 		conversionQueue_.pop();
 
+		return;
+	}
+
+	if (useConversion_ && !rawStream_ && holdForFlash(buffer)) {
+		video_->queueBuffer(buffer);
 		return;
 	}
 
@@ -1065,7 +1193,7 @@ void SimpleCameraData::conversionOutputDone(FrameBuffer *buffer)
 void SimpleCameraData::ispStatsReady(uint32_t frame, uint32_t bufferId)
 {
 	swIsp_->processStats(frame, bufferId,
-			     delayedCtrls_->get(frame));
+			     delayedCtrls_->get(frame + sequenceOffset_));
 }
 
 void SimpleCameraData::metadataReady(uint32_t frame, const ControlList &metadata)
@@ -1843,6 +1971,7 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	video->streamOff();
 	video->releaseBuffers();
 
+	data->resetFlash();
 	if (data->stabilizer_)
 		data->stabilizer_->stop();
 
@@ -1884,6 +2013,11 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	const auto &ois = request->controls().get(controls::draft::OpticalStabilizationMode);
 	if (ois && data->stabilizer_)
 		data->stabilizer_->setMode(*ois);
+
+	const auto &flashMode = request->controls().get(controls::draft::FlashMode);
+	if (flashMode == controls::draft::FlashModeSingle && data->flashLed_ &&
+	    metadataRequired && !data->rawStream_)
+		data->frameInfo_.find(request->sequence())->flash = true;
 
 	if (data->useConversion_) {
 		data->conversionQueue_.push({ request, std::move(buffers) });

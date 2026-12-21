@@ -34,6 +34,7 @@ interface IPASoftIspInterface {
 
 	[async] queueRequest(uint32 frame, libcamera.ControlList sensorControls);
 	[async] computeParams(uint32 frame);
+	[async] prepareFlash(uint32 frame);
 	[async] processStats(uint32 frame,
 			     uint32 bufferId,
 			     libcamera.ControlList sensorControls);
@@ -44,4 +45,9 @@ interface IPASoftIspEventInterface {
 			  libcamera.ControlList lensControls);
 	paramsComputed(uint32 frame);
 	metadataReady(uint32 frame, libcamera.ControlList metadata);
+	/*
+	 * mode as in the FlashMode control, current in microamperes. Off and Torch
+	 * take effect right away, Single only sets the current for the next flash.
+	 */
+	setFlash(int32 mode, int32 current);
 };

@@ -17,9 +17,13 @@ foreach test : ipa_test
 endforeach
 
 if pipelines.contains('simple')
-    exe = executable('gaf_pd', ['gaf_pd.cpp', '../../src/ipa/softisp/algorithms/gaf_pd.cpp'],
-                     dependencies : [libcamera_private, libipa_dep],
-                     link_with : [test_libraries],
-                     include_directories : [test_includes_internal])
-    test('gaf_pd', exe, suite : 'ipa')
+    # Parts of the soft ISP IPA without a dependency on its context
+    foreach name : ['flash_meter', 'gaf_pd']
+        exe = executable(name, [name + '.cpp',
+                                '../../src/ipa/softisp/algorithms' / name + '.cpp'],
+                         dependencies : [libcamera_private, libipa_dep],
+                         link_with : [test_libraries],
+                         include_directories : [test_includes_internal])
+        test(name, exe, suite : 'ipa')
+    endforeach
 endif

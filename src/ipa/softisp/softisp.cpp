@@ -42,6 +42,12 @@ namespace ipa::softisp {
 /* Maximum number of frame contexts to be held */
 static constexpr uint32_t kMaxFrameContexts = 16;
 
+/*
+ * Frames after a flash whose statistics are ignored: the flash lasts up to
+ * 200 ms, and the previous exposure is back after three frames.
+ */
+static constexpr unsigned int kFlashSkipFrames = 6;
+
 class IPASoftIsp : public ipa::softisp::IPASoftIspInterface, public Module
 {
 public:
@@ -68,6 +74,7 @@ public:
 
 	void queueRequest(const uint32_t frame, const ControlList &controls) override;
 	void computeParams(const uint32_t frame) override;
+	void prepareFlash(const uint32_t frame) override;
 	void processStats(const uint32_t frame, const uint32_t bufferId,
 			  const ControlList &sensorControls) override;
 
@@ -76,11 +83,19 @@ protected:
 
 private:
 	void updateExposure(double exposureMSV);
+	ControlList sensorControlList(const IPAFrameContext::Sensor &sensor) const;
+	IPAFrameContext::Sensor flashExposure() const;
+	void applyFlash();
 
 	DebayerParams *params_;
 	std::unique_ptr<SwIspStats> statsCopy_ = std::make_unique<SwIspStats>();
 	SwIspStats *stats_;
 	ControlInfoMap lensInfoMap_;
+	std::optional<uint32_t> ltmSequence_;
+
+	/* Exposure for the image with flash, from its preparation to its end */
+	std::optional<IPAFrameContext::Sensor> flashSensor_;
+	uint32_t flashFrame_ = 0;
 
 	/* Local parameter storage */
 	struct IPAContext context_;
@@ -222,6 +237,8 @@ int IPASoftIsp::configure(const IPAConfigInfo &configInfo, ControlInfoMap *ipaCo
 	context_.configuration = {};
 	context_.activeState = {};
 	context_.frameContexts.clear();
+	ltmSequence_.reset();
+	flashSensor_.reset();
 
 	const auto focusInfo = lensInfoMap_.find(V4L2_CID_FOCUS_ABSOLUTE);
 	if (focusInfo != lensInfoMap_.end()) {
@@ -326,19 +343,94 @@ void IPASoftIsp::stop()
 void IPASoftIsp::queueRequest(const uint32_t frame, const ControlList &controls)
 {
 	IPAFrameContext &frameContext = context_.frameContexts.alloc(frame);
+	frameContext.flash = false;
 
 	for (const auto &algo : algorithms())
 		algo->queueRequest(context_, frame, frameContext, controls);
+
+	applyFlash();
+}
+
+/* Pass a change of the LED to the pipeline handler */
+void IPASoftIsp::applyFlash()
+{
+	auto &flash = context_.activeState.flash;
+
+	if (flash.changed)
+		setFlash.emit(flash.mode, flash.current);
+	flash.changed = false;
+}
+
+/*
+ * Exposure for an image with flash: the metered one, else the current one in a
+ * frame of the shortest length.
+ */
+IPAFrameContext::Sensor IPASoftIsp::flashExposure() const
+{
+	const auto &agc = context_.configuration.agc;
+	const auto &flash = context_.activeState.flash;
+	const auto &current = context_.activeState.agc;
+	IPAFrameContext::Sensor sensor = {};
+
+	if (flash.metered) {
+		sensor.exposure = flash.exposure;
+		sensor.gain = flash.gain;
+		sensor.dgain = flash.dgain;
+	} else {
+		sensor.exposure = current.exposure;
+		sensor.gain = current.again;
+		sensor.dgain = std::max(current.dgain, 1.0);
+	}
+	if (agc.vblankDefault) {
+		sensor.vblank = *agc.vblankDefault;
+		sensor.exposure = std::min(sensor.exposure,
+					   agc.frameLengthDefault - agc.exposureMargin);
+	}
+
+	return sensor;
+}
+
+/*
+ * The parameters can reach the software ISP one frame late, so compute them now
+ * and again with the frame.
+ */
+void IPASoftIsp::prepareFlash(const uint32_t frame)
+{
+	setFlash.emit(controls::draft::FlashModeSingle, context_.activeState.flash.mainCurrent);
+	flashSensor_ = flashExposure();
+	flashFrame_ = frame;
+	setSensorControls.emit(sensorControlList(*flashSensor_), ControlList(lensInfoMap_));
+	computeParams(frame);
 }
 
 void IPASoftIsp::computeParams(const uint32_t frame)
 {
 	context_.activeState.combinedMatrix = Matrix<float, 3, 3>::identity();
 
+	if (ltmSequence_)
+		params_->ltmSequence = *ltmSequence_;
+	ltmSequence_.reset();
+
 	IPAFrameContext &frameContext = context_.frameContexts.get(frame);
+	/* With flash: the white balance of the pre-flash */
+	const bool flash = frameContext.flash && context_.activeState.flash.metered;
+	auto &awb = context_.activeState.awb.automatic;
+	const auto ambient = awb;
+	if (flash)
+		awb = context_.activeState.flash.awb;
 	for (const auto &algo : algorithms())
 		algo->prepare(context_, frame, frameContext, params_);
 	params_->combinedMatrix = context_.activeState.combinedMatrix;
+	if (flash) {
+		awb = ambient;
+		/*
+		 * The tone mapping grid belongs to the scene without flash,
+		 * and the exposure leaves nothing for it to brighten. The next
+		 * frame gets it back.
+		 */
+		ltmSequence_ = params_->ltmSequence;
+		params_->ltmSequence = 0;
+	}
 
 	paramsComputed.emit(frame);
 }
@@ -373,6 +465,24 @@ void IPASoftIsp::processStats(const uint32_t frame,
 						     : *context_.configuration.agc.vblankDefault;
 
 	/*
+	 * The frame with the flash and those after it, which can still be lit
+	 * and have its exposure, say nothing about the scene.
+	 */
+	auto &flash = context_.activeState.flash;
+	if (frameContext.flash) {
+		if (flashSensor_)
+			frameContext.sensor = *flashSensor_;
+		flash.skipStats = kFlashSkipFrames;
+	} else if (flash.skipStats) {
+		flash.skipStats--;
+		/* Valid for one image or several in a row */
+		flash.metered = false;
+	}
+	frameContext.captured = frameContext.sensor;
+	if (frame >= flashFrame_)
+		flashSensor_.reset();
+
+	/*
 	 * Statistics are gathered every kStatPerNumFrames frames
 	 * (SwStatsCpu); the shared flag stays set, so decide by frame number.
 	 */
@@ -382,7 +492,8 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	 * downscaled image), so it lives in the IPA object rather than on the
 	 * thread stack, and is only copied for frames with statistics.
 	 */
-	const bool statsFrame = stats_->valid && !(frame % kStatPerNumFrames);
+	const bool statsFrame = stats_->valid && !(frame % kStatPerNumFrames) &&
+				!frameContext.flash && !flash.skipStats;
 	if (statsFrame)
 		*statsCopy_ = *stats_;
 	statsCopy_->valid = statsFrame;
@@ -391,25 +502,35 @@ void IPASoftIsp::processStats(const uint32_t frame,
 	for (const auto &algo : algorithms())
 		algo->process(context_, frame, frameContext, statsCopy_.get(), metadata);
 	metadataReady.emit(frame, metadata);
-
-	ControlList ctrls(context_.sensorControls);
-
-	auto &againNew = frameContext.sensor.gain;
-	ctrls.set(V4L2_CID_EXPOSURE, frameContext.sensor.exposure);
-	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
-		  static_cast<int32_t>(camHelper ? camHelper->gainCode(againNew) : againNew));
-	if (context_.configuration.agc.vblankDefault)
-		ctrls.set(V4L2_CID_VBLANK, frameContext.sensor.vblank);
-	if (context_.configuration.agc.dgainUnity)
-		ctrls.set(V4L2_CID_DIGITAL_GAIN,
-			  static_cast<int32_t>(std::lround(frameContext.sensor.dgain *
-							   *context_.configuration.agc.dgainUnity)));
+	applyFlash();
 
 	ControlList lensCtrls(lensInfoMap_);
 	if (context_.configuration.lens.present && context_.activeState.lens.valid)
 		lensCtrls.set(V4L2_CID_FOCUS_ABSOLUTE, context_.activeState.lens.position);
 
-	setSensorControls.emit(ctrls, lensCtrls);
+	/* A frame from before the flash must not take its exposure away again */
+	setSensorControls.emit(sensorControlList(flashSensor_ ? *flashSensor_
+							      : frameContext.sensor),
+			       lensCtrls);
+}
+
+ControlList IPASoftIsp::sensorControlList(const IPAFrameContext::Sensor &sensor) const
+{
+	const CameraSensorHelper *camHelper = context_.camHelper.get();
+	ControlList ctrls(context_.sensorControls);
+
+	ctrls.set(V4L2_CID_EXPOSURE, sensor.exposure);
+	ctrls.set(V4L2_CID_ANALOGUE_GAIN,
+		  static_cast<int32_t>(camHelper ? camHelper->gainCode(sensor.gain)
+						 : sensor.gain));
+	if (context_.configuration.agc.vblankDefault)
+		ctrls.set(V4L2_CID_VBLANK, sensor.vblank);
+	if (context_.configuration.agc.dgainUnity)
+		ctrls.set(V4L2_CID_DIGITAL_GAIN,
+			  static_cast<int32_t>(std::lround(sensor.dgain *
+							   *context_.configuration.agc.dgainUnity)));
+
+	return ctrls;
 }
 
 std::string IPASoftIsp::logPrefix() const

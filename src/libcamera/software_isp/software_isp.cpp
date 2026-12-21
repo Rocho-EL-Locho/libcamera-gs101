@@ -74,6 +74,13 @@ LOG_DEFINE_CATEGORY(SoftwareIsp)
  */
 
 /**
+ * \var SoftwareIsp::setFlash
+ * \brief A signal emitted when the flash LED has to change: the mode as in the
+ * FlashMode control and the current in microamperes. FlashModeSingle only sets
+ * the current for the next flash.
+ */
+
+/**
  * \brief Constructs SoftwareIsp object
  * \param[in] pipe The pipeline handler in use
  * \param[in] sensor Pointer to the CameraSensor instance owned by the pipeline handler
@@ -186,6 +193,9 @@ SoftwareIsp::SoftwareIsp(PipelineHandler *pipe, const CameraSensor *sensor,
 					    metadataReady.emit(frame, metadata);
 				    });
 	ipa_->setSensorControls.connect(this, &SoftwareIsp::setSensorCtrls);
+	ipa_->setFlash.connect(this, [this](int32_t mode, int32_t current) {
+		setFlash.emit(mode, current);
+	});
 
 	debayer_->moveToThread(&ispWorkerThread_);
 }
@@ -354,6 +364,18 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
 void SoftwareIsp::queueRequest(const uint32_t frame, const ControlList &controls)
 {
 	ipa_->queueRequest(frame, controls);
+}
+
+/**
+ * \brief Set the exposure for an image with flash
+ * \param[in] frame The number of the frame that will be lit
+ *
+ * The IPA answers with setFlash and setSensorControls. The frame itself is
+ * queued later, once the exposure is in effect and the flash is on.
+ */
+void SoftwareIsp::prepareFlash(const uint32_t frame)
+{
+	ipa_->prepareFlash(frame);
 }
 
 /**

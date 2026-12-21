@@ -89,6 +89,23 @@ struct IPAActiveState {
 		double hdrRatio;
 	} gcamAe;
 
+	/* Flash LED, set by the Flash algorithm */
+	struct {
+		/* LED state to apply */
+		int32_t mode;
+		int32_t current;
+		bool changed;
+		/* Main flash; exposure and white balance only if metered */
+		int32_t mainCurrent;
+		bool metered;
+		int32_t exposure;
+		double gain;
+		double dgain;
+		ipa::awb::Context awb;
+		/* Frames after the flash whose statistics do not count */
+		unsigned int skipStats;
+	} flash;
+
 	/* Current lens shading grid over the sensor output frame */
 	struct {
 		Size grid;
@@ -116,12 +133,17 @@ struct IPAFrameContext : public FrameContext {
 	ipa::awb::FrameContext awb;
 	ipa::ccm::FrameContext ccm;
 
-	struct {
+	struct Sensor {
 		int32_t exposure;
 		double gain;
 		double dgain;
 		int32_t vblank;
 	} sensor;
+	/* The values the frame was captured with, the AE changes sensor */
+	Sensor captured;
+
+	/* Lit by the main flash */
+	bool flash;
 
 	float gamma;
 	std::optional<float> contrast;

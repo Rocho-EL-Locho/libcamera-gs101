@@ -78,6 +78,7 @@ public:
 	void stop();
 
 	void queueRequest(const uint32_t frame, const ControlList &controls);
+	void prepareFlash(const uint32_t frame);
 	int queueBuffers(uint32_t frame, FrameBuffer *input,
 			 const std::map<const Stream *, FrameBuffer *> &outputs);
 
@@ -88,6 +89,7 @@ public:
 	Signal<uint32_t, uint32_t> ispStatsReady;
 	Signal<uint32_t, const ControlList &> metadataReady;
 	Signal<const ControlList &, const ControlList &> setSensorControls;
+	Signal<int32_t, int32_t> setFlash;
 
 private:
 	void saveIspParams(uint32_t frame);

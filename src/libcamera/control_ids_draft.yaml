@@ -313,4 +313,31 @@ controls:
           description: |
             Stabilization for video recording, which follows slow pans.
 
+  - FlashMode:
+      type: int32_t
+      direction: in
+      description: |
+        Use of the flash LED. The values are those of ANDROID_FLASH_MODE.
+
+        For a correctly exposed image, first request a metering sequence with
+        AePrecaptureTrigger and keep queueing requests until the metadata
+        report AePrecaptureTriggerIdle again. The sequence lights the LED with
+        a low current.
+
+        \sa AePrecaptureTrigger
+      enum:
+        - name: "Off"
+          value: 0
+          description: The LED is off.
+        - name: Single
+          value: 1
+          description: |
+            Fire the flash for this request. The request takes a few frames
+            longer, as it completes with the first image that was lit during
+            the whole exposure.
+        - name: Torch
+          value: 2
+          description: |
+            The LED is on until a request sets another mode.
+
 ...
