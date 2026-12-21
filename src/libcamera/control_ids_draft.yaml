@@ -294,4 +294,23 @@ controls:
         Currently identical to ANDROID_STATISTICS_FACE_IDS.
       size: [n]
 
+  - OpticalStabilizationMode:
+      type: int32_t
+      direction: in
+      description: |
+        Operating mode of the optical image stabilizer. Only available if the
+        camera has one. The mode stays in effect until it is changed, a camera
+        starts with Still.
+      enum:
+        - name: "Off"
+          value: 0
+          description: The lens is held in the centre.
+        - name: Still
+          value: 1
+          description: Stabilization for the viewfinder and still images.
+        - name: Movie
+          value: 2
+          description: |
+            Stabilization for video recording, which follows slow pans.
+
 ...

@@ -50,6 +50,8 @@
 #include "libcamera/internal/v4l2_subdevice.h"
 #include "libcamera/internal/v4l2_videodevice.h"
 
+#include "stabilizer.h"
+
 namespace libcamera {
 
 LOG_DEFINE_CATEGORY(SimplePipeline)
@@ -366,6 +368,10 @@ public:
 
 	Rectangle scalerCrop_;
 
+	std::unique_ptr<Stabilizer> stabilizer_;
+
+	void addControls();
+
 private:
 	void tryPipeline(unsigned int code, const Size &size);
 	static std::vector<const MediaPad *> routedSourcePads(MediaPad *sink);
@@ -643,6 +649,9 @@ int SimpleCameraData::init()
 		}
 	}
 
+	stabilizer_ = Stabilizer::create(sensor_.get());
+	addControls();
+
 	video_ = pipe->video(entities_.back().entity);
 	ASSERT(video_);
 
@@ -889,6 +898,19 @@ int SimpleCameraData::setupFormats(V4L2SubdeviceFormat *format,
 	return 0;
 }
 
+/* Controls that the pipeline handler implements itself */
+void SimpleCameraData::addControls()
+{
+	if (!stabilizer_)
+		return;
+
+	ControlInfoMap::Map ctrls(controlInfo_.begin(), controlInfo_.end());
+	ctrls[&controls::draft::OpticalStabilizationMode] =
+		ControlInfo(controls::draft::OpticalStabilizationModeValues,
+			    controls::draft::OpticalStabilizationModeStill);
+	controlInfo_ = ControlInfoMap(std::move(ctrls), controls::controls);
+}
+
 void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 {
 	SimplePipelineHandler *pipe = SimpleCameraData::pipe();
@@ -1062,8 +1084,13 @@ void SimpleCameraData::setSensorControls(const ControlList &sensorControls,
 {
 	/* The focus lens takes its position right away (like rkisp1) */
 	CameraLens *lens = sensor_->focusLens();
-	if (lens && lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE))
-		lens->setFocusPosition(lensControls.get(V4L2_CID_FOCUS_ABSOLUTE).get<int32_t>());
+	if (lens && lensControls.contains(V4L2_CID_FOCUS_ABSOLUTE)) {
+		const int32_t position =
+			lensControls.get(V4L2_CID_FOCUS_ABSOLUTE).get<int32_t>();
+		lens->setFocusPosition(position);
+		if (stabilizer_)
+			stabilizer_->setFocus(position);
+	}
 
 	delayedCtrls_->push(sensorControls);
 	/*
@@ -1691,7 +1718,9 @@ int SimplePipelineHandler::configure(Camera *camera, CameraConfiguration *c)
 			LOG(SimplePipeline, Error) << "Failed to get sensor info";
 			return ret;
 		}
-		return data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+		ret = data->swIsp_->configure(inputCfg, outputCfgs, configInfo, &data->controlInfo_);
+		data->addControls();
+		return ret;
 	}
 }
 
@@ -1761,6 +1790,9 @@ int SimplePipelineHandler::start(Camera *camera, [[maybe_unused]] const ControlL
 						      &DelayedControls::applyControls);
 	}
 
+	if (data->stabilizer_)
+		data->stabilizer_->start();
+
 	ret = video->streamOn();
 	if (ret < 0) {
 		stop(camera);
@@ -1811,6 +1843,9 @@ void SimplePipelineHandler::stopDevice(Camera *camera)
 	video->streamOff();
 	video->releaseBuffers();
 
+	if (data->stabilizer_)
+		data->stabilizer_->stop();
+
 	video->bufferReady.disconnect(data, &SimpleCameraData::imageBufferReady);
 
 	data->frameInfo_.clear();
@@ -1845,6 +1880,11 @@ int SimplePipelineHandler::queueRequestDevice(Camera *camera, Request *request)
 	}
 
 	data->frameInfo_.create(request, metadataRequired);
+
+	const auto &ois = request->controls().get(controls::draft::OpticalStabilizationMode);
+	if (ois && data->stabilizer_)
+		data->stabilizer_->setMode(*ois);
+
 	if (data->useConversion_) {
 		data->conversionQueue_.push({ request, std::move(buffers) });
 		if (data->swIsp_)

@@ -2,4 +2,5 @@
 
 libcamera_internal_sources += files([
     'simple.cpp',
+    'stabilizer.cpp',
 ])
