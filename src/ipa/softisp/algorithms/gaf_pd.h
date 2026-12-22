@@ -45,7 +45,7 @@ public:
 	int init(const ValueNode &tuningData);
 	bool enabled() const { return enabled_; }
 
-	void reset();
+	void reset(bool contrast = false);
 	Result search(const Input &in);
 	bool defocused(const Input &in, double frameMs);
 
@@ -78,6 +78,7 @@ private:
 	double stableMs_;
 	unsigned int maxNoMove_;
 	unsigned int maxMoves_;
+	double maxReference_;
 	double fineStepFactor_;
 	Table noise_;		/* by gain */
 	Table dof_;		/* by lens position */
@@ -96,6 +97,8 @@ private:
 	double stable_ = 0.0;
 	std::array<int, 3> targets_ = {};
 	unsigned int targetCount_ = 0;
+	unsigned int learn_ = 0;	/* estimates left for the reference */
+	double reference_ = 0.0;
 };
 
 } /* namespace ipa::softisp::algorithms */

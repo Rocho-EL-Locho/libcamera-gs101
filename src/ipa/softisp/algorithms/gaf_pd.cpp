@@ -21,7 +21,11 @@
  *    stayed within stableRange x factor for more than stableTime.
  *
  * Not from Android: maxMoves, a limit in case the defocus does not follow the
- * lens. Left out: the gyro condition, the extra waiting time in dark scenes and
+ * lens. And the reference: at the contrast peak the phase detection can still
+ * see a constant defocus (about 13 steps with the GN1 in its 2x2 mode), which is
+ * more than the trigger, so that every contrast scan would start the next search.
+ * The first estimates after such a scan are taken as zero, up to maxReference.
+ * Left out: the gyro condition, the extra waiting time in dark scenes and
  * the tables for tripod, touch and faces.
  *
  *   gaf:
@@ -35,6 +39,7 @@
  *     stableRange: ...
  *     stableTime: ...           # ms
  *     maxNoMove: ...
+ *     maxReference: ...         # default 2 x inFocus
  *     fineStep: ...
  *     noiseGain: [ ... ]        # and noiseFactor
  *     dofPosition: [ ... ]      # and dofFactor
@@ -61,6 +66,9 @@ namespace libcamera {
 LOG_DEFINE_CATEGORY(IPASoftGafPd)
 
 namespace ipa::softisp::algorithms {
+
+/* Estimates that make up the reference after a contrast scan */
+static constexpr unsigned int kReferenceCount = 3;
 
 int GafPd::Table::init(const ValueNode &data, const char *xName, const char *yName)
 {
@@ -120,6 +128,7 @@ int GafPd::init(const ValueNode &tuningData)
 	triggerCount_ = tuningData["triggerCount"].get<unsigned int>(1);
 	maxNoMove_ = tuningData["maxNoMove"].get<unsigned int>(5);
 	maxMoves_ = tuningData["maxMoves"].get<unsigned int>(12);
+	maxReference_ = tuningData["maxReference"].get<double>(2.0 * inFocus_);
 
 	if (noise_.init(tuningData, "noiseGain", "noiseFactor") ||
 	    dof_.init(tuningData, "dofPosition", "dofFactor") ||
@@ -132,9 +141,11 @@ int GafPd::init(const ValueNode &tuningData)
 	return 0;
 }
 
-/* New search or new reference position */
-void GafPd::reset()
+/* New search, or end of one at the peak of the contrast or the PD target */
+void GafPd::reset(bool contrast)
 {
+	learn_ = contrast ? kReferenceCount : 0;
+	reference_ = 0.0;
 	confident_ = 0;
 	filterValid_ = false;
 	steps_ = 0.0;
@@ -196,8 +207,21 @@ GafPd::Result GafPd::search(const Input &in)
 	return { Action::Move, in.position + move, 0 };
 }
 
-bool GafPd::defocused(const Input &in, double frameMs)
+bool GafPd::defocused(const Input &estimate, double frameMs)
 {
+	if (learn_) {
+		if (estimate.confidence > confidenceMin_) {
+			reference_ += estimate.steps / kReferenceCount;
+			learn_--;
+		}
+		/* That much is no error of the measurement */
+		if (!learn_ && std::abs(reference_) > maxReference_)
+			reference_ = 0.0;
+		return false;
+	}
+
+	Input in = estimate;
+	in.steps -= reference_;
 	update(in);
 
 	const bool confident = confident_ == 3;

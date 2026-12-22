@@ -158,6 +158,29 @@ protected:
 			;
 		CHECK(n < 10);
 
+		/*
+		 * A constant defocus at the contrast peak does not start the next
+		 * search, a change of it does. One that is too large counts.
+		 */
+		pd.reset(true);
+		for (unsigned int i = 0; i < 20; i++)
+			CHECK(!pd.defocused({ 13, 500, 200, 1.0 }, 66));
+		n = 0;
+		while (!pd.defocused({ 13 + 12, 900, 200, 1.0 }, 66) && ++n < 10)
+			;
+		CHECK(n < 10);
+		pd.reset(true);
+		n = 0;
+		while (!pd.defocused({ 30, 900, 200, 1.0 }, 66) && ++n < 12)
+			;
+		CHECK(n >= 3 && n < 12);
+		/* Not after a search that ended at the PD target */
+		pd.reset();
+		n = 0;
+		while (!pd.defocused({ 13, 900, 200, 1.0 }, 66) && ++n < 10)
+			;
+		CHECK(n < 10);
+
 		return TestPass;
 	}
 };

@@ -50,7 +50,7 @@ private:
 	int coarseStep(int position) const;
 	void startSearch(IPAContext &context);
 	void startFine(IPAContext &context);
-	void endSearch(IPAContext &context, int position, int32_t state);
+	void endSearch(IPAContext &context, int position, int32_t state, bool contrast = false);
 	void startCoarse(IPAContext &context);
 	void startFineAt(IPAContext &context, int centre, int span, int step, int over);
 	double logicalExact(double dac) const;

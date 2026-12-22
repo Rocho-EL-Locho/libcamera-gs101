@@ -406,11 +406,11 @@ PdafClient::Estimate Af::pdEstimate(IPAContext &context, uint32_t frame,
 	return pdaf_.estimate(frame, info);
 }
 
-void Af::endSearch(IPAContext &context, int position, int32_t state)
+void Af::endSearch(IPAContext &context, int position, int32_t state, bool contrast)
 {
 	moveTo(context, position);
 	phase_ = Phase::Focused;
-	gaf_.reset();
+	gaf_.reset(contrast);
 	focusedFv_ = 0.0;
 	state_ = state;
 }
@@ -557,7 +557,7 @@ void Af::process(IPAContext &context, const uint32_t frame,
 				     samples_[n - 2].fv < (1.0 - fineDrop_) * best &&
 				     samples_[n - 3].fv >= samples_[n - 2].fv;
 		if (dropped || position_ + fineStepNow_ > fineEnd_)
-			endSearch(context, peak(samples_), controls::AfStateFocused);
+			endSearch(context, peak(samples_), controls::AfStateFocused, true);
 		else
 			moveTo(context, position_ + fineStepNow_);
 		break;
