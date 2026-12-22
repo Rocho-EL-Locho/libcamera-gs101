@@ -20,15 +20,17 @@
  *       flashGain: ...           # main flash / pre-flash
  *       roiThreshold: ...
  *       roiWeight: ...
+ *       centreWeight: 0          # of a lit region, 0 = all blocks the same
+ *       saturation: 940          # level, 956 is the highest one
  *       settleFrames: 3
  *       timeout: 45              # frames
  *       tolerance: 0.03
  *
  * Not from Android: the convergence test and its limits, and the split of the
  * exposure, which first uses the time up to the frame length of the mode and
- * then the gain. Left out: metering on faces and touch, limits by saturation,
- * and the decision whether a scene needs the flash, which is up to the
- * application.
+ * then the gain. Left out: metering on faces and touch, the weights of the
+ * auto exposure for the mean over the image, and the decision whether a scene
+ * needs the flash, which is up to the application.
  */
 
 #include "flash.h"
@@ -73,6 +75,9 @@ int Flash::init(IPAContext &context, const ValueNode &tuningData)
 	    !required("roiWeight", &meterTuning_.roiWeight))
 		return -EINVAL;
 
+	meterTuning_.centreWeight =
+		std::clamp(tuningData["centreWeight"].get<double>(0.0), 0.0, 1.0);
+	meterTuning_.saturation = tuningData["saturation"].get<double>(940.0);
 	settleFrames_ = tuningData["settleFrames"].get<unsigned int>(3);
 	timeoutFrames_ = tuningData["timeout"].get<unsigned int>(45);
 	tolerance_ = tuningData["tolerance"].get<double>(0.03);
@@ -251,7 +256,7 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 			   captured.exposure * captured.gain * captured.dgain;
 
 	if (phase_ == Phase::Ambient) {
-		meter_.setAmbient(levels(context, stats), tet);
+		meter_.setAmbient(levels(context, stats), kBlocksX, tet);
 		led(context, controls::draft::FlashModeTorch, preCurrent_);
 		phase_ = Phase::Settle;
 		frames_ = 0;
