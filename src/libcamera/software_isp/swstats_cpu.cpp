@@ -628,6 +628,7 @@ int SwStatsCpu::configure(const StreamConfiguration &inputCfg, unsigned int stat
 
 	stride_ = inputCfg.stride;
 	stats_.resize(statsBufferCount);
+	aeRows_.assign(statsBufferCount, {});
 
 	BayerFormat bayerFormat =
 		BayerFormat::fromPixelFormat(inputCfg.pixelFormat);
@@ -791,21 +792,22 @@ void SwStatsCpu::setupAeGrid()
 	}
 }
 
-void SwStatsCpu::setAeRow(unsigned int y)
+void SwStatsCpu::setAeRow(unsigned int y, unsigned int statsBufferIndex)
 {
 	if (!aeGrid_ || !window_.height)
 		return;
 
-	aeZoneRow_ = std::min(y * SwIspStats::kAeGridHeight / window_.height,
-			      SwIspStats::kAeGridHeight - 1) *
-		     SwIspStats::kAeGridWidth;
-	thumbRow_ = std::min(y * SwIspStats::kThumbHeight / window_.height,
+	AeRow &row = aeRows_[statsBufferIndex];
+	row.zone = std::min(y * SwIspStats::kAeGridHeight / window_.height,
+			    SwIspStats::kAeGridHeight - 1) *
+		   SwIspStats::kAeGridWidth;
+	row.thumb = std::min(y * SwIspStats::kThumbHeight / window_.height,
 			     SwIspStats::kThumbHeight - 1) *
 		    SwIspStats::kThumbWidth;
 	const unsigned int afY = std::min(y * SwIspStats::kAfGridHeight / window_.height,
 					  SwIspStats::kAfGridHeight - 1);
-	afRow_ = afY * SwIspStats::kAfGridWidth;
-	afActive_ = afY >= SwIspStats::kAfWindowY0 && afY < SwIspStats::kAfWindowY1;
+	row.af = afY * SwIspStats::kAfGridWidth;
+	row.afActive = afY >= SwIspStats::kAfWindowY0 && afY < SwIspStats::kAfWindowY1;
 }
 
 /*
@@ -826,7 +828,8 @@ void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uin
 	static constexpr unsigned int kWarmupGroups = 8;
 
 	/* Only the focus window: the filters cost most of the statistics time */
-	if (!afActive_)
+	const AeRow &row = aeRows_[&stats - stats_.data()];
+	if (!row.afActive)
 		return;
 
 	const unsigned int groups = std::min<size_t>({ widthInBytes / 5, afZoneX_.size(),
@@ -838,7 +841,7 @@ void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uin
 	for (unsigned int i = begin; i < groups; i++) {
 		const uint8_t *p0 = line0 + 5 * i;
 		const uint8_t *p1 = line1 + 5 * i;
-		const unsigned int zone = afRow_ + afZoneX_[i];
+		const unsigned int zone = row.af + afZoneX_[i];
 		/* Two 2x2 blocks per group of four pixels */
 		const float blocks[2] = {
 			static_cast<float>(p0[0] + p0[1] + p1[0] + p1[1]),
@@ -869,7 +872,8 @@ void SwStatsCpu::accumulateAe(SwIspStats &stats, unsigned int block, unsigned in
 	if (block >= aeZoneX_.size())
 		return;
 
-	const unsigned int zone = aeZoneRow_ + aeZoneX_[block];
+	const AeRow &row = aeRows_[&stats - stats_.data()];
+	const unsigned int zone = row.zone + aeZoneX_[block];
 	const unsigned int values[4] = { r, gr, gb, b };
 	for (unsigned int c = 0; c < 4; c++) {
 		if (values[c] >= SwIspStats::kAeSaturatedLevel) {
@@ -881,7 +885,7 @@ void SwStatsCpu::accumulateAe(SwIspStats &stats, unsigned int block, unsigned in
 		}
 	}
 
-	const unsigned int t = thumbRow_ + thumbX_[block];
+	const unsigned int t = row.thumb + thumbX_[block];
 	stats.thumbSum[0][t] += r;
 	stats.thumbSum[1][t] += (gr + gb) / 2;
 	stats.thumbSum[2][t] += b;
@@ -905,7 +909,7 @@ void SwStatsCpu::processBayerFrame2(MappedFrameBuffer &in)
 		/* linePointers[0] is not used by any stats0_ functions */
 		linePointers[1] = src;
 		linePointers[2] = src + stride_;
-		setAeRow(y);
+		setAeRow(y, 0);
 		(this->*stats0_)(linePointers, stats_[0]);
 		src += stride_ * 2;
 	}

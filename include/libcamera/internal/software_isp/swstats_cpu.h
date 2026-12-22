@@ -71,7 +71,7 @@ public:
 		    y >= (window_.y + window_.height))
 			return;
 
-		setAeRow(y - window_.y);
+		setAeRow(y - window_.y, statsBufferIndex);
 		(this->*stats0_)(src, stats_[statsBufferIndex]);
 	}
 
@@ -112,7 +112,7 @@ private:
 
 	/* Exposure grid and downscaled image, for the packed 10 bit formats */
 	void setupAeGrid();
-	void setAeRow(unsigned int y);
+	void setAeRow(unsigned int y, unsigned int statsBufferIndex);
 	void accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
 			  unsigned int gr, unsigned int gb, unsigned int b);
 	void processQuadBayerFrame(MappedFrameBuffer &in);
@@ -139,15 +139,19 @@ private:
 	BayerFormat::Order quadBayerOrder_ = BayerFormat::RGGB;
 
 	bool aeGrid_ = false;
-	/* Zone and thumbnail column per sampled block, row offsets per line */
+	/* Zone and thumbnail column per sampled block */
 	std::vector<uint16_t> aeZoneX_;
 	std::vector<uint16_t> thumbX_;
-	unsigned int aeZoneRow_ = 0;
-	unsigned int thumbRow_ = 0;
-	/* Contrast grid column per 4-pixel group, row offset per line */
+	/* Contrast grid column per 4-pixel group */
 	std::vector<uint16_t> afZoneX_;
-	unsigned int afRow_ = 0;
-	bool afActive_ = false;
+	/* Row offsets of the current line, one set per entry of stats_ (thread) */
+	struct AeRow {
+		unsigned int zone;
+		unsigned int thumb;
+		unsigned int af;
+		bool afActive;
+	};
+	std::vector<AeRow> aeRows_;
 	unsigned int afGroupBegin_ = 0;
 	unsigned int afGroupEnd_ = 0;
 
