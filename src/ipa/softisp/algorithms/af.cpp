@@ -53,6 +53,7 @@
 #include <cmath>
 
 #include <libcamera/base/log.h>
+#include <libcamera/base/utils.h>
 
 #include <libcamera/control_ids.h>
 
@@ -420,6 +421,18 @@ void Af::process(IPAContext &context, const uint32_t frame,
 {
 	if (!enabled_)
 		return;
+
+	/* With the light of the pre-flash, unless the application has the focus */
+	auto &lens = context.activeState.lens;
+	if (lens.search && mode_ == controls::AfModeContinuous) {
+		LOG(IPASoftAf, Debug) << "Search with pre-flash";
+		startSearch(context);
+	}
+	lens.search = false;
+	utils::scope_exit update([&] {
+		lens.searching = phase_ == Phase::Pd || phase_ == Phase::Coarse ||
+				 phase_ == Phase::Fine;
+	});
 
 	metadata.set(controls::AfState, state_);
 	metadata.set(controls::LensPosition, dioptres(position_));

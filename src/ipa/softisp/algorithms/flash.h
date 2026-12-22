@@ -35,11 +35,13 @@ private:
 		Ambient,	/* measure without the LED */
 		Settle,		/* pre-flash on, wait for frames lit by it */
 		Converge,	/* wait for exposure and white balance */
+		Focus,		/* wait for the autofocus, then converge again */
 	};
 
 	static void led(IPAContext &context, int32_t mode, int32_t current);
 	std::vector<double> levels(const IPAContext &context, const SwIspStats *stats) const;
 	void split(IPAContext &context, double tet) const;
+	void converge();
 	void finish(IPAContext &context, const IPAFrameContext &frameContext,
 		    const std::vector<double> &level, double tet);
 
@@ -50,6 +52,7 @@ private:
 	int32_t torchCurrent_;
 	unsigned int settleFrames_;
 	unsigned int timeoutFrames_;
+	unsigned int focusFrames_;
 	double tolerance_;
 
 	/* State */
@@ -57,6 +60,7 @@ private:
 	FlashMeter meter_;
 	unsigned int frames_ = 0;
 	unsigned int stable_ = 0;
+	bool focused_ = false;
 	double lastTet_ = 0.0;
 	double lastGains_[2] = {};
 	int32_t mode_ = 0;

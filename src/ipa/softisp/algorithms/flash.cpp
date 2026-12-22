@@ -3,11 +3,12 @@
  * Flash control (Pixel 6 port, local)
  *
  * The sequence of the camera HAL of the Pixel 6: AePrecaptureTriggerStart
- * lights the LED with a low current (pre-flash). Once exposure and white
- * balance have settled on that light, the exposure for the main flash is
- * computed (FlashMeter) and the LED goes off again. The next request with
- * FlashModeSingle uses that exposure and white balance; the pipeline handler
- * fires the flash when they are in effect.
+ * lights the LED with a low current (pre-flash). Once the exposure has settled
+ * on that light the autofocus searches, which it may not be able to do without
+ * it. When exposure and white balance have settled after that, the exposure for
+ * the main flash is computed (FlashMeter) and the LED goes off again. The next
+ * request with FlashModeSingle uses that exposure and white balance; the
+ * pipeline handler fires the flash when they are in effect.
  *
  * Without a metering sequence FlashModeSingle fires at the current exposure,
  * like ANDROID_FLASH_MODE_SINGLE with the plain auto exposure.
@@ -23,7 +24,8 @@
  *       centreWeight: 0          # of a lit region, 0 = all blocks the same
  *       saturation: 940          # level, 956 is the highest one
  *       settleFrames: 3
- *       timeout: 45              # frames
+ *       timeout: 45              # frames, before and after the focus
+ *       focusTimeout: 90         # frames, 0 = no autofocus
  *       tolerance: 0.03
  *
  * Not from Android: the convergence test and its limits, and the split of the
@@ -80,6 +82,7 @@ int Flash::init(IPAContext &context, const ValueNode &tuningData)
 	meterTuning_.saturation = tuningData["saturation"].get<double>(940.0);
 	settleFrames_ = tuningData["settleFrames"].get<unsigned int>(3);
 	timeoutFrames_ = tuningData["timeout"].get<unsigned int>(45);
+	focusFrames_ = tuningData["focusTimeout"].get<unsigned int>(90);
 	tolerance_ = tuningData["tolerance"].get<double>(0.03);
 
 	context.ctrlMap[&controls::draft::FlashMode] =
@@ -142,8 +145,9 @@ void Flash::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t fr
 		context.activeState.flash.metered = false;
 		phase_ = Phase::Ambient;
 		frames_ = 0;
+		focused_ = !focusFrames_ || !context.configuration.lens.present;
 	} else if (*trigger == controls::draft::AePrecaptureTriggerCancel) {
-		if (phase_ == Phase::Settle || phase_ == Phase::Converge)
+		if (phase_ != Phase::Idle && phase_ != Phase::Ambient)
 			led(context, controls::draft::FlashModeOff, 0);
 		context.activeState.flash.metered = false;
 		phase_ = Phase::Idle;
@@ -198,6 +202,14 @@ void Flash::split(IPAContext &context, double tet) const
 		flash.dgain = std::clamp(gain / flash.gain, 1.0, config.dgainMax);
 }
 
+/* Start to wait for exposure and white balance */
+void Flash::converge()
+{
+	phase_ = Phase::Converge;
+	stable_ = 0;
+	lastTet_ = 0.0;
+}
+
 void Flash::finish(IPAContext &context, const IPAFrameContext &frameContext,
 		   const std::vector<double> &level, double tet)
 {
@@ -235,18 +247,16 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		return;
 
 	frames_++;
-	if (frames_ > timeoutFrames_ + settleFrames_ && !(stats->valid && stats->aeValid)) {
+	const unsigned int timeout = phase_ == Phase::Focus ? focusFrames_ : timeoutFrames_;
+	if (frames_ > timeout + settleFrames_ && !(stats->valid && stats->aeValid)) {
 		/* No statistics for the exposure from this sensor format */
 		LOG(IPASoftFlash, Warning) << "Metering timed out";
 		led(context, controls::draft::FlashModeOff, 0);
 		phase_ = Phase::Idle;
 		return;
 	}
-	if (phase_ == Phase::Settle && frames_ >= settleFrames_) {
-		phase_ = Phase::Converge;
-		stable_ = 0;
-		lastTet_ = 0.0;
-	}
+	if (phase_ == Phase::Settle && frames_ >= settleFrames_)
+		converge();
 	if (!stats->valid || !stats->aeValid || phase_ == Phase::Settle)
 		return;
 
@@ -263,6 +273,16 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		return;
 	}
 
+	/* The autofocus starts with the frame after the request */
+	if (phase_ == Phase::Focus) {
+		if ((frames_ < 3 || context.activeState.lens.searching) &&
+		    frames_ <= focusFrames_)
+			return;
+		LOG(IPASoftFlash, Debug) << "Focus after " << frames_ << " frames";
+		frames_ = 0;
+		converge();
+	}
+
 	const auto &gains = context.activeState.awb.automatic.gains;
 	auto near = [this](double a, double b) { return std::abs(a - b) <= tolerance_ * b; };
 	const bool stable = near(tet, lastTet_) && near(gains.r(), lastGains_[0]) &&
@@ -272,8 +292,16 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 	lastGains_[0] = gains.r();
 	lastGains_[1] = gains.b();
 
-	if (stable_ >= 2 || frames_ > timeoutFrames_)
+	if (stable_ < 2 && frames_ <= timeoutFrames_)
+		return;
+	if (focused_) {
 		finish(context, frameContext, levels(context, stats), tet);
+		return;
+	}
+	context.activeState.lens.search = true;
+	focused_ = true;
+	phase_ = Phase::Focus;
+	frames_ = 0;
 }
 
 REGISTER_IPA_ALGORITHM(Flash, "Flash")

@@ -67,6 +67,9 @@ struct IPAActiveState {
 	struct {
 		int32_t position;
 		bool valid;
+		/* A search is running, and the Flash algorithm asks for one */
+		bool searching;
+		bool search;
 	} lens;
 
 	ipa::awb::ActiveState awb;
