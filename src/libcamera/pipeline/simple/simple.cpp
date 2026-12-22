@@ -391,10 +391,13 @@ private:
 	bool holdForFlash(const FrameBuffer *buffer);
 	void setFlash(int32_t mode, int32_t current);
 	void endFlash();
+	void pauseTorch();
 
 	FlashPhase flashPhase_ = FlashPhase::Idle;
 	uint32_t flashSequence_ = 0;	/* first frame of the next phase */
+	unsigned int flashAttempts_ = 0;
 	int32_t torchCurrent_ = 0;	/* apart from the flash, 0 if off */
+	unsigned int idleFrames_ = 0;	/* frames in a row without a request */
 	uint32_t sequenceOffset_ = 0;	/* sensor controls ahead of the requests */
 
 	void tryPipeline(unsigned int code, const Size &size);
@@ -951,8 +954,31 @@ void SimpleCameraData::setFlash(int32_t mode, int32_t current)
 
 	/* A later request may already ask for this, let the flash finish */
 	torchCurrent_ = mode == controls::draft::FlashModeTorch ? current : 0;
+	idleFrames_ = 0;
 	if (flashPhase_ == FlashPhase::Idle)
 		endFlash();
+}
+
+/*
+ * The metering and the torch end with a request. If the application stops
+ * queueing any while the camera is running nobody would switch the LED off, so
+ * do that after about a second. The next request brings it back.
+ */
+void SimpleCameraData::pauseTorch()
+{
+	static constexpr unsigned int kIdleFrames = 30;
+
+	if (!torchCurrent_)
+		return;
+
+	if (!conversionQueue_.empty()) {
+		if (idleFrames_ >= kIdleFrames)
+			endFlash();
+		idleFrames_ = 0;
+	} else if (++idleFrames_ == kIdleFrames) {
+		LOG(SimplePipeline, Debug) << "No requests, LED off";
+		flashLed_->off();
+	}
 }
 
 /* Back to the torch or off */
@@ -990,6 +1016,12 @@ bool SimpleCameraData::holdForFlash(const FrameBuffer *buffer)
 	 * after that as well if it is exposed for all of the frame duration.
 	 */
 	static constexpr uint32_t kLitFrames = 3;
+	/*
+	 * After a flash the driver enforces a rest of up to one and a half
+	 * seconds. Try again within that time, then go on without the flash.
+	 */
+	static constexpr uint32_t kRetryFrames = 6;
+	static constexpr unsigned int kMaxAttempts = 10;
 
 	if (conversionQueue_.empty())
 		return false;
@@ -1003,6 +1035,7 @@ bool SimpleCameraData::holdForFlash(const FrameBuffer *buffer)
 		swIsp_->prepareFlash(info->frame);
 		flashPhase_ = FlashPhase::Exposure;
 		flashSequence_ = sequence + kExposureFrames;
+		flashAttempts_ = 0;
 		/* One more set of controls than requests */
 		if (!frameStartEmitter_)
 			sequenceOffset_++;
@@ -1011,7 +1044,17 @@ bool SimpleCameraData::holdForFlash(const FrameBuffer *buffer)
 	case FlashPhase::Exposure:
 		if (sequence < flashSequence_)
 			break;
-		flashLed_->fire();
+		if (!flashLed_->fire()) {
+			if (++flashAttempts_ < kMaxAttempts) {
+				flashSequence_ = sequence + kRetryFrames;
+				break;
+			}
+			LOG(SimplePipeline, Warning)
+				<< "Request " << info->frame << " without flash";
+			endFlash();
+			info->flash = false;
+			return false;
+		}
 		flashPhase_ = FlashPhase::Lit;
 		flashSequence_ = sequence + kLitFrames;
 		break;
@@ -1078,6 +1121,7 @@ void SimpleCameraData::imageBufferReady(FrameBuffer *buffer)
 		return;
 	}
 
+	pauseTorch();
 	if (useConversion_ && !rawStream_ && holdForFlash(buffer)) {
 		video_->queueBuffer(buffer);
 		return;

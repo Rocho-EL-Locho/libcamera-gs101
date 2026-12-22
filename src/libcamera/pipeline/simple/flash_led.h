@@ -23,7 +23,7 @@ public:
 
 	void torch(int32_t current);
 	void prepare(int32_t current);
-	void fire();
+	bool fire();
 	void off();
 
 private:

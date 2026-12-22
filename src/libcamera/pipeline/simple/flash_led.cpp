@@ -103,10 +103,10 @@ void FlashLed::prepare(int32_t current)
 	set(V4L2_CID_FLASH_INTENSITY, current);
 }
 
-void FlashLed::fire()
+/* The driver refuses it while the LEDs still have to rest from the last flash */
+bool FlashLed::fire()
 {
-	if (subdev_)
-		set(V4L2_CID_FLASH_STROBE, 1);
+	return subdev_ && set(V4L2_CID_FLASH_STROBE, 1);
 }
 
 void FlashLed::off()
