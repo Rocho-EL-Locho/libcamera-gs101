@@ -17,4 +17,5 @@ softisp_ipa_algorithms = files([
     'ltm.cpp',
     'lsc.cpp',
     'pdaf_client.cpp',
+    'tet_filter.cpp',
 ])

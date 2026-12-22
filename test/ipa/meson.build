@@ -18,7 +18,7 @@ endforeach
 
 if pipelines.contains('simple')
     # Parts of the soft ISP IPA without a dependency on its context
-    foreach name : ['flash_meter', 'gaf_pd']
+    foreach name : ['flash_meter', 'gaf_pd', 'tet_filter']
         exe = executable(name, [name + '.cpp',
                                 '../../src/ipa/softisp/algorithms' / name + '.cpp'],
                          dependencies : [libcamera_private, libipa_dep],

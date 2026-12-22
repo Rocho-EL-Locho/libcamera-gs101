@@ -345,6 +345,7 @@ void GcamAe::process(IPAContext &context,
 	/* Without the service the fallback controls the exposure. */
 	auto fallback = [&]() {
 		context.activeState.gcamAe.shortTet = 0.0;
+		context.activeState.gcamAe.targetShortTet = 0.0;
 		context.activeState.gcamAe.statsTet = 0.0;
 		context.activeState.gcamAe.hdrRatio = 1.0;
 		context.activeState.agc.dgain = 1.0;
@@ -395,6 +396,7 @@ void GcamAe::process(IPAContext &context,
 		next = current * std::pow(ratio, kp_);
 
 	ae.shortTet = next;
+	ae.targetShortTet = answer.final_short_tet;
 	ae.longTet = answer.final_long_tet;
 	ae.hdrRatio = std::clamp(static_cast<double>(answer.final_long_tet /
 						     answer.final_short_tet),

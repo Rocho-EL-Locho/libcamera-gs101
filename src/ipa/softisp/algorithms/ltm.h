@@ -14,6 +14,7 @@
 
 #include "algorithm.h"
 #include "hdrnet.h"
+#include "tet_filter.h"
 
 namespace libcamera {
 
@@ -54,8 +55,8 @@ private:
 		double hdrRatio;
 	};
 
-	void setUpJob(const IPAContext &context, const IPAFrameContext &frameContext,
-		      const SwIspStats *stats);
+	void setUpJob(const IPAContext &context, const uint32_t frame,
+		      const IPAFrameContext &frameContext, const SwIspStats *stats);
 	void buildInput();
 	void postProcess();
 	void worker();
@@ -63,6 +64,7 @@ private:
 
 	Hdrnet net_;
 	double gridFilter_;
+	TetFilter tetFilter_;
 
 	/* The worker thread; the flags are protected by mutex_. */
 	std::thread thread_;
@@ -88,6 +90,7 @@ private:
 	std::vector<float> grid_;
 	uint32_t sequence_ = 0;
 	uint32_t written_ = 0;
+	uint32_t jobFrame_ = 0;
 };
 
 } /* namespace ipa::softisp::algorithms */

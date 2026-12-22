@@ -83,6 +83,8 @@ struct IPAActiveState {
 	struct {
 		double shortTet;
 		double longTet;
+		/* Result of the AE for shortTet, which follows it with a delay */
+		double targetShortTet;
 		/* TET of the frame the statistics come from */
 		double statsTet;
 		/* Long over short TET: digital gain of the tone mapping */

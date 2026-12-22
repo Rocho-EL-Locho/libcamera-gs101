@@ -32,6 +32,7 @@ namespace ipa::softisp::algorithms {
  *   - Ltm:
  *       model: /usr/lib/gcam-oriole/hdrnet0.hdrw
  *       gridFilter: 0.75       # weight of the previous grid
+ *       tetFilter: ...         # weight of the previous exposures (TetFilter)
  *
  * Without the model file there is no local tone mapping. The algorithm must
  * come after GcamAe, which provides the hdr ratio.
@@ -56,6 +57,7 @@ Ltm::~Ltm()
 int Ltm::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
 {
 	gridFilter_ = std::clamp(tuningData["gridFilter"].get<double>(0.75), 0.0, 0.99);
+	tetFilter_.setStrength(std::clamp(tuningData["tetFilter"].get<double>(0.0), 0.0, 0.99));
 
 	std::string model = tuningData["model"].get<std::string>("");
 	if (model.empty() || net_.load(model)) {
@@ -87,6 +89,7 @@ int Ltm::configure([[maybe_unused]] IPAContext &context,
 
 	havePrevious_ = false;
 	written_ = 0;
+	tetFilter_.reset();
 	return 0;
 }
 
@@ -100,8 +103,8 @@ int Ltm::configure([[maybe_unused]] IPAContext &context,
  * loop in the worker works on plain floats (packages are built with -Os), with
  * the lens shading interpolation positions computed per column and per row.
  */
-void Ltm::setUpJob(const IPAContext &context, const IPAFrameContext &frameContext,
-		   const SwIspStats *stats)
+void Ltm::setUpJob(const IPAContext &context, const uint32_t frame,
+		   const IPAFrameContext &frameContext, const SwIspStats *stats)
 {
 	constexpr unsigned int w = Hdrnet::kInputWidth, h = Hdrnet::kInputHeight;
 	const auto &lsc = context.activeState.lsc;
@@ -113,6 +116,13 @@ void Ltm::setUpJob(const IPAContext &context, const IPAFrameContext &frameContex
 
 	job_.black = context.activeState.blc.level;
 	job_.hdrRatio = std::max(ae.hdrRatio, 1.0);
+	if (tetFilter_.enabled()) {
+		/* The hdr ratio of the AE has the limit for the long TET */
+		job_.hdrRatio = tetFilter_.hdrRatio(ae.targetShortTet,
+						    ae.targetShortTet * job_.hdrRatio,
+						    ae.statsTet, frame - jobFrame_);
+		jobFrame_ = frame;
+	}
 
 	const float scale = exposureGain / (255.0 - job_.black);
 	for (unsigned int i = 0; i < 3; i++) {
@@ -301,7 +311,7 @@ void Ltm::fetchResult()
 		<< " ms, network " << networkMs_ << " ms";
 }
 
-void Ltm::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+void Ltm::process(IPAContext &context, const uint32_t frame,
 		  IPAFrameContext &frameContext, const SwIspStats *stats,
 		  [[maybe_unused]] ControlList &metadata)
 {
@@ -323,7 +333,7 @@ void Ltm::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		return;
 
 	/* The worker is idle and does not touch the job until started. */
-	setUpJob(context, frameContext, stats);
+	setUpJob(context, frame, frameContext, stats);
 	{
 		std::lock_guard<std::mutex> lock(mutex_);
 		busy_ = true;
