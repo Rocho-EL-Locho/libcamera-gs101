@@ -8,6 +8,10 @@
  * mode is set before the sensor starts, the focus position follows every
  * movement of the lens, and the stabilizer goes to standby after the sensor has
  * stopped.
+ *
+ * The driver switches the stabilizer off when nobody has the device open any
+ * more, for applications that crash. Services keep a camera open for as long as
+ * they run, so only open the device while the camera is running.
  */
 
 #include "stabilizer.h"
@@ -50,8 +54,8 @@ static const std::map<std::string, std::string> kStabilizers = {
 	{ "s5kgn1", "lc898128 " },
 };
 
-Stabilizer::Stabilizer(std::unique_ptr<V4L2Subdevice> subdev)
-	: subdev_(std::move(subdev)), mode_(controls::draft::OpticalStabilizationModeStill)
+Stabilizer::Stabilizer(const MediaEntity *entity)
+	: entity_(entity), mode_(controls::draft::OpticalStabilizationModeStill)
 {
 }
 
@@ -69,17 +73,17 @@ std::unique_ptr<Stabilizer> Stabilizer::create(const CameraSensor *sensor)
 		if (entity->name().compare(0, it->second.size(), it->second))
 			continue;
 
-		auto subdev = std::make_unique<V4L2Subdevice>(entity);
-		if (subdev->open() < 0)
+		V4L2Subdevice subdev(entity);
+		if (subdev.open() < 0)
 			return nullptr;
-		if (!subdev->controls().count(kCidMode) || !subdev->controls().count(kCidFocus)) {
+		if (!subdev.controls().count(kCidMode) || !subdev.controls().count(kCidFocus)) {
 			LOG(SimplePipeline, Warning)
 				<< "Unknown controls of stabilizer " << entity->name();
 			return nullptr;
 		}
 
 		LOG(SimplePipeline, Info) << "Using stabilizer " << entity->name();
-		return std::unique_ptr<Stabilizer>(new Stabilizer(std::move(subdev)));
+		return std::unique_ptr<Stabilizer>(new Stabilizer(entity));
 	}
 
 	return nullptr;
@@ -96,24 +100,35 @@ void Stabilizer::set(uint32_t id, int32_t value)
 
 void Stabilizer::start()
 {
-	running_ = true;
+	if (subdev_)
+		return;
+
+	subdev_ = std::make_unique<V4L2Subdevice>(entity_);
+	if (subdev_->open() < 0) {
+		LOG(SimplePipeline, Warning) << "Can't open stabilizer " << entity_->name();
+		subdev_.reset();
+		return;
+	}
+
+	if (focus_ >= 0)
+		set(kCidFocus, focus_);
 	setMode(mode_);
 }
 
 void Stabilizer::stop()
 {
-	if (!running_)
+	mode_ = controls::draft::OpticalStabilizationModeStill;
+	if (!subdev_)
 		return;
 
-	running_ = false;
-	mode_ = controls::draft::OpticalStabilizationModeStill;
 	set(kCidMode, kStandby);
+	subdev_.reset();
 }
 
 void Stabilizer::setMode(int32_t mode)
 {
 	mode_ = mode;
-	if (!running_)
+	if (!subdev_)
 		return;
 
 	switch (mode) {
@@ -135,7 +150,8 @@ void Stabilizer::setFocus(int32_t position)
 		return;
 
 	focus_ = position;
-	set(kCidFocus, position);
+	if (subdev_)
+		set(kCidFocus, position);
 }
 
 } /* namespace libcamera */

@@ -11,6 +11,7 @@
 namespace libcamera {
 
 class CameraSensor;
+class MediaEntity;
 class V4L2Subdevice;
 
 class Stabilizer
@@ -26,12 +27,12 @@ public:
 	void setFocus(int32_t position);
 
 private:
-	explicit Stabilizer(std::unique_ptr<V4L2Subdevice> subdev);
+	explicit Stabilizer(const MediaEntity *entity);
 
 	void set(uint32_t id, int32_t value);
 
-	std::unique_ptr<V4L2Subdevice> subdev_;
-	bool running_ = false;
+	const MediaEntity *entity_;
+	std::unique_ptr<V4L2Subdevice> subdev_;		/* open while running */
 	int32_t mode_;
 	int32_t focus_ = -1;
 };
