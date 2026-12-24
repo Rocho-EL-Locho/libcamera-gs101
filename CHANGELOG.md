@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.8.0-r56 (2026-12-24)
+
+- A second processed stream on demand: a small view finder and photos in the full size from the same frame. The big one is only
+  computed for a request that has a buffer for it. With the camera app open the GPU needs 1.6 instead of 2.3 W, 1.0 W together with
+  linux-gs101 7.3.10-r338.
+- Noise reduction in half the size for small streams; `draft::NoiseReductionMode` HighQuality asks for the full size, for photos.
+- Autofocus: after a pan the lens follows the phase detection at once, in about 0.25 s instead of 1.7 to 4.6 s, and reports
+  `Scanning` until then.
+- The statistics cover the whole picture and a smaller output shows its middle. With 16:9 videos exposure, white balance and
+  autofocus only saw the upper left part, and the video showed that part.
+
 ## 0.8.0-r55 (2026-12-24)
 
 - Optical image stabilizer of the main camera (needs linux-gs101 7.3.10-r337): on while the camera runs, follows the focus

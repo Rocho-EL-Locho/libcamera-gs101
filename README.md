@@ -2,7 +2,7 @@
 
 libcamera 0.8.0 plus a patch series for the camera of the Google Pixel 6 (gs101, codename oriole). The history starts
 with the unchanged upstream release v0.8.0; every following commit is one patch, in the order in which the
-package builds them. This repository is what the `libcamera` package of the port ships (package revision r55).
+package builds them. This repository is what the `libcamera` package of the port ships (package revision r56).
 The series for libcamera 0.7.2 stays available under the tag `v0.7.2-r50`.
 
 Since libcamera 0.8.0 the software ISP IPA is called `softisp` (it was `simple`), so the tuning files are looked up
