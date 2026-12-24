@@ -67,6 +67,9 @@ LOG_DEFINE_CATEGORY(IPASoftAf)
 static constexpr unsigned int kWinX0 = SwIspStats::kAfWindowX0, kWinX1 = SwIspStats::kAfWindowX1;
 static constexpr unsigned int kWinY0 = SwIspStats::kAfWindowY0, kWinY1 = SwIspStats::kAfWindowY1;
 
+/* Estimates in focus after which a changed scene needs no new search */
+static constexpr unsigned int kPdHits = 3;
+
 int Af::init(IPAContext &context, const ValueNode &tuningData)
 {
 	infinityDac_ = tuningData["infinity"].get<int32_t>(infinityDac_);
@@ -371,6 +374,37 @@ void Af::searchGaf(IPAContext &context, const PdafClient::Estimate &e,
 	}
 }
 
+/* Watch the focus between two searches */
+Af::PdState Af::pdMonitor(IPAContext &context, uint32_t frame,
+			  const IPAFrameContext &frameContext)
+{
+	if (!pdaf_.available())
+		return PdState::Unknown;
+
+	const PdafClient::Estimate e = pdEstimate(context, frame, frameContext);
+	bool off, focused;
+
+	if (gaf_.enabled()) {
+		off = gaf_.defocused(gafInput(e, frameContext),
+				     statsInterval(context, frameContext));
+		focused = gaf_.focused();
+	} else {
+		if (e.valid && std::abs(e.defocus) > pdRefocus_)
+			pdOff_++;
+		else if (e.valid)
+			pdOff_ = 0;
+		off = pdOff_ >= 2;
+		focused = e.valid && std::abs(e.defocus) <= pdInFocus_;
+	}
+
+	if (off) {
+		LOG(IPASoftAf, Debug) << "PD out of focus: defocus " << e.defocus;
+		return PdState::Defocused;
+	}
+
+	return focused ? PdState::Focused : PdState::Unknown;
+}
+
 /* Frame duration in ms, 0 if it is not known */
 double Af::frameDuration(const IPAContext &context, const IPAFrameContext &frameContext)
 {
@@ -628,24 +662,9 @@ void Af::process(IPAContext &context, const uint32_t frame,
 		}
 		if (mode_ != controls::AfModeContinuous)
 			break;
-		if (pdaf_.available()) {
-			const PdafClient::Estimate e = pdEstimate(context, frame, frameContext);
-			bool off;
-			if (gaf_.enabled()) {
-				off = gaf_.defocused(gafInput(e, frameContext),
-						     statsInterval(context, frameContext));
-			} else {
-				if (e.valid && std::abs(e.defocus) > pdRefocus_)
-					pdOff_++;
-				else if (e.valid)
-					pdOff_ = 0;
-				off = pdOff_ >= 2;
-			}
-			if (off) {
-				LOG(IPASoftAf, Debug) << "PD out of focus: defocus " << e.defocus;
-				startSearch(context);
-				break;
-			}
+		if (pdMonitor(context, frame, frameContext) == PdState::Defocused) {
+			startSearch(context);
+			break;
 		}
 		if (std::abs(fv - focusedFv_) > sceneChange_ * focusedFv_ ||
 		    std::abs(luma - focusedLuma_) > lumaChange_ * std::max(focusedLuma_, 1.0))
@@ -657,13 +676,38 @@ void Af::process(IPAContext &context, const uint32_t frame,
 					      << focusedFv_ << "), level " << luma << " (focused "
 					      << focusedLuma_ << ")";
 			phase_ = Phase::Changed;
+			/* The lens is probably at the wrong position now */
+			state_ = controls::AfStateScanning;
 			stable_ = 0;
+			pdHits_ = 0;
 			prevFv_ = fv;
 			prevLuma_ = luma;
 		}
 		break;
 
 	case Phase::Changed:
+		/*
+		 * The phase detection knows the way right after a pan, only
+		 * without it the scene has to come to rest for a contrast search.
+		 */
+		switch (pdMonitor(context, frame, frameContext)) {
+		case PdState::Defocused:
+			startSearch(context);
+			return;
+		case PdState::Focused:
+			if (++pdHits_ < kPdHits)
+				break;
+			LOG(IPASoftAf, Debug) << "PD still in focus";
+			phase_ = Phase::Focused;
+			state_ = controls::AfStateFocused;
+			focusedFv_ = 0.0;
+			changed_ = 0;
+			return;
+		case PdState::Unknown:
+			pdHits_ = 0;
+			break;
+		}
+
 		if (std::abs(fv - prevFv_) < stableChange_ * prevFv_ &&
 		    std::abs(luma - prevLuma_) < stableChange_ * std::max(prevLuma_, 1.0))
 			stable_++;

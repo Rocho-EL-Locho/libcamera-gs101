@@ -32,6 +32,12 @@ public:
 		     ControlList &metadata) override;
 
 private:
+	enum class PdState {
+		Unknown,	/* no usable estimate, or not sure yet */
+		Focused,
+		Defocused,
+	};
+
 	enum class Phase {
 		Idle,		/* manual mode or nothing to do */
 		Coarse,		/* hill climbing with the coarse steps */
@@ -57,6 +63,8 @@ private:
 	int logical(double dac) const;
 	GafPd::Input gafInput(const PdafClient::Estimate &e,
 			      const IPAFrameContext &frameContext) const;
+	PdState pdMonitor(IPAContext &context, uint32_t frame,
+			  const IPAFrameContext &frameContext);
 	void searchGaf(IPAContext &context, const PdafClient::Estimate &e,
 		       const IPAFrameContext &frameContext);
 	PdafClient::Estimate pdEstimate(IPAContext &context, uint32_t frame,
@@ -113,6 +121,7 @@ private:
 	unsigned int pdMisses_ = 0;		/* statistics without a PD estimate */
 	unsigned int pdJumps_ = 0;
 	unsigned int pdOff_ = 0;		/* focused: estimates beyond pdRefocus_ */
+	unsigned int pdHits_ = 0;		/* scene changed: estimates in focus */
 	double pdLastDefocus_ = 0.0;		/* before the last jump ... */
 	double pdLastJump_ = 0.0;		/* ... and its size, DAC steps */
 	unsigned int settle_ = 0;		/* statistics to skip at the start */

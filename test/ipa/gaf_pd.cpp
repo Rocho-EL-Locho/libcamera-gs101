@@ -141,13 +141,17 @@ protected:
 		pd.reset();
 		for (unsigned int i = 0; i < 20; i++)
 			CHECK(!pd.defocused({ i % 2 ? 4.0 : -4.0, 900, 200, 1.0 }, 66));
+		CHECK(pd.focused());
 		CHECK(!pd.defocused({ 40, 200, 200, 1.0 }, 66));
+		CHECK(!pd.focused());
 		CHECK(!pd.defocused({ 0, 900, 200, 1.0 }, 66));
+		CHECK(pd.focused());
 		/* A lasting one does */
 		n = 0;
 		while (!pd.defocused({ 30, 900, 200, 1.0 }, 66) && ++n < 10)
 			;
 		CHECK(n >= 1 && n <= 4);
+		CHECK(!pd.focused());
 		/* The threshold follows the depth of field: 5 x 1.5 at position 50 */
 		pd.reset();
 		for (unsigned int i = 0; i < 20; i++)

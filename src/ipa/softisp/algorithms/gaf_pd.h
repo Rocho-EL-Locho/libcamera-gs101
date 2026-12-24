@@ -48,6 +48,8 @@ public:
 	void reset(bool contrast = false);
 	Result search(const Input &in);
 	bool defocused(const Input &in, double frameMs);
+	/* After defocused(): sure that the lens is where it should be */
+	bool focused() const;
 
 	/* State of the last call, for the log */
 	double steps() const { return steps_; }

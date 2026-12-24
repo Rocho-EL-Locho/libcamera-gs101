@@ -244,6 +244,11 @@ bool GafPd::defocused(const Input &estimate, double frameMs)
 	return confident && stable_ > stableMs_ && defocused_ > triggerCount_;
 }
 
+bool GafPd::focused() const
+{
+	return !learn_ && confident_ == 3 && std::abs(steps_) <= trigger_ * factor_;
+}
+
 } /* namespace ipa::softisp::algorithms */
 
 } /* namespace libcamera */
