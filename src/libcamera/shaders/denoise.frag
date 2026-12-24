@@ -14,7 +14,8 @@
  * neighbours, are first clamped into that range.
  *
  * The result goes to an RGBA8 texture as a 16-bit value in red (high byte)
- * and green (low byte), the debayer shader reads it from there.
+ * and green (low byte), the debayer shader reads it from there. With BINNED
+ * the input has that format as well, it comes from bin.frag.
  */
 
 #ifdef GL_ES
@@ -31,6 +32,13 @@ uniform sampler2D tex_raw;
 uniform float black_level;
 uniform vec3 dn_model;
 
+#if defined (BINNED)
+float raw10(vec2 p)
+{
+	vec4 texel = texture2D(tex_raw, (p + 0.5) / tex_size);
+	return dot(floor(texel.rg * 255.0 + 0.5), vec2(256.0, 1.0)) / 65535.0;
+}
+#else
 /* 10-bit value of pixel p (clamped by reflection by the caller) */
 float raw10(vec2 p)
 {
@@ -42,6 +50,7 @@ float raw10(vec2 p)
 	float low = mod(floor(lsb / exp2(2.0 * idx)), 4.0);
 	return (floor(msb * 255.0 + 0.5) * 4.0 + low) / 1023.0;
 }
+#endif
 
 /* Neighbour at offset d, reflected at the image borders */
 float neighbour(vec2 p, vec2 d)

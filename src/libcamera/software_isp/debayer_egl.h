@@ -71,6 +71,7 @@ public:
 
 private:
 	struct Output;
+	struct RawPath;
 
 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
@@ -86,9 +87,13 @@ private:
 	int initTnrShader(const std::vector<std::string> &shaderEnv);
 	int initSharpenShader(const std::vector<std::string> &shaderEnv);
 	int drawPass(GLuint programId, eGLImage &target);
-	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
-	int chromaGPU(const DebayerParams &params);
-	int tnrGPU(const DebayerParams &params);
+	void useImage(GLint uniform, eGLImage &image);
+	int binGPU(eGLImage &eglImageIn);
+	int denoiseGPU(eGLImage &eglImageIn, RawPath &path, const DebayerParams &params);
+	int chromaGPU(RawPath &path, const DebayerParams &params);
+	int tnrGPU(RawPath &path, const DebayerParams &params);
+	int runRawPath(eGLImage &eglImageIn, RawPath &path, const DebayerParams &params);
+	RawPath &rawPath(const Output &output);
 	int sharpenGPU(eGLImage &source, eGLImage &target, const DebayerParams &params);
 	int renderOutput(eGLImage &eglImageIn, Output &output, FrameBuffer *buffer, const DebayerParams &params);
 	int debayerGPU(FrameBuffer *input, const std::vector<FrameBuffer *> &outputs, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
@@ -165,17 +170,27 @@ private:
 
 	/*
 	 * Noise reduction pass on packed raw 10-bit before the debayering,
-	 * into a 16-bit value per pixel in an RGBA8 texture (texture unit 6)
+	 * into a 16-bit value per pixel in an RGBA8 texture (texture unit 6).
+	 * The second program reads the halved raw data.
 	 */
 	bool denoise_ = false;
-	GLuint dnProgramId_ = 0;
-	GLint dnTexSize_;
-	GLint dnRawSize_;
-	GLint dnFirstRed_;
-	GLint dnTexRaw_;
-	GLint dnBlackLevel_;
-	GLint dnModel_;
-	std::unique_ptr<eGLImage> dnImage_;
+	struct DenoiseProgram {
+		GLuint id = 0;
+		GLint texSize;
+		GLint rawSize;
+		GLint firstRed;
+		GLint texRaw;
+		GLint blackLevel;
+		GLint model;
+	};
+	DenoiseProgram dnPrograms_[2];
+
+	/* Halving of the raw data (texture unit 12) */
+	GLuint binProgramId_ = 0;
+	GLint binTexSize_;
+	GLint binRawSize_;
+	GLint binTexRaw_;
+	std::unique_ptr<eGLImage> binImage_;
 
 	/*
 	 * Chroma noise reduction at half resolution: quads to luminance and
@@ -193,16 +208,13 @@ private:
 	GLint cbTexIn_;
 	GLint cbStep_;
 	GLint cbModel_;
-	std::unique_ptr<eGLImage> chromaA_;
-	std::unique_ptr<eGLImage> chromaB_;
 	GLint chromaUniformDataIn_;
 	GLint chromaStrengthUniform_;
 	GLint demosaicHpfUniform_;
 
 	/*
 	 * Temporal noise reduction of the raw data, recursive over two RGBA8
-	 * textures (units 9 and 10). bayerImage_ is what the chroma and the
-	 * debayer passes read: the temporal result or dnImage_.
+	 * textures (units 9 and 10)
 	 */
 	GLuint tnrProgramId_ = 0;
 	GLint tnrTexCur_;
@@ -211,10 +223,29 @@ private:
 	GLint tnrBlackLevel_;
 	GLint tnrModel_;
 	GLint tnrMotion_;
-	std::unique_ptr<eGLImage> tnrImage_[2];
-	unsigned int tnrIndex_ = 0;
-	bool tnrValid_ = false;
-	eGLImage *bayerImage_ = nullptr;
+
+	/*
+	 * The results of the passes on the raw data, once in the full size for
+	 * photos and once halved for outputs of at most half the size. Only what
+	 * the outputs of a frame need is computed. The images of both use the same
+	 * texture units.
+	 */
+	struct RawPath {
+		uint32_t width;
+		uint32_t height;
+		bool halved;
+		float variance;		/* of the noise, relative to the raw data */
+		std::unique_ptr<eGLImage> dnImage;
+		std::unique_ptr<eGLImage> tnrImage[2];
+		std::unique_ptr<eGLImage> chromaA;
+		std::unique_ptr<eGLImage> chromaB;
+		unsigned int tnrIndex;
+		bool tnrValid;
+		/* What the chroma and the debayer passes read */
+		eGLImage *bayerImage;
+	};
+	RawPath full_ = {};
+	RawPath halved_ = {};
 
 	/*
 	 * Sharpening: the debayer pass renders into Output::sharpImage (output

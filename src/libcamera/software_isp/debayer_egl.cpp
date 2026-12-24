@@ -335,15 +335,29 @@ int DebayerEGL::initPassProgram(GLuint &programId, std::span<const unsigned char
 
 int DebayerEGL::initDenoiseShader(const std::vector<std::string> &shaderEnv)
 {
-	if (initPassProgram(dnProgramId_, denoise_frag, shaderEnv))
+	std::vector<std::string> binnedEnv = shaderEnv;
+	egl_.pushEnv(binnedEnv, "#define BINNED");
+
+	for (unsigned int halved : { 0, 1 }) {
+		DenoiseProgram &program = dnPrograms_[halved];
+
+		if (initPassProgram(program.id, denoise_frag, halved ? binnedEnv : shaderEnv))
+			return -ENODEV;
+
+		program.texSize = glGetUniformLocation(program.id, "tex_size");
+		program.rawSize = glGetUniformLocation(program.id, "raw_size");
+		program.firstRed = glGetUniformLocation(program.id, "tex_bayer_first_red");
+		program.texRaw = glGetUniformLocation(program.id, "tex_raw");
+		program.blackLevel = glGetUniformLocation(program.id, "black_level");
+		program.model = glGetUniformLocation(program.id, "dn_model");
+	}
+
+	if (initPassProgram(binProgramId_, bin_frag, shaderEnv))
 		return -ENODEV;
 
-	dnTexSize_ = glGetUniformLocation(dnProgramId_, "tex_size");
-	dnRawSize_ = glGetUniformLocation(dnProgramId_, "raw_size");
-	dnFirstRed_ = glGetUniformLocation(dnProgramId_, "tex_bayer_first_red");
-	dnTexRaw_ = glGetUniformLocation(dnProgramId_, "tex_raw");
-	dnBlackLevel_ = glGetUniformLocation(dnProgramId_, "black_level");
-	dnModel_ = glGetUniformLocation(dnProgramId_, "dn_model");
+	binTexSize_ = glGetUniformLocation(binProgramId_, "tex_size");
+	binRawSize_ = glGetUniformLocation(binProgramId_, "raw_size");
+	binTexRaw_ = glGetUniformLocation(binProgramId_, "tex_raw");
 
 	return 0;
 }
@@ -497,6 +511,15 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	stats_->setWindow(quadBayer_ ? quadBayerStatsWindow(inputCfg.size, largest)
 				     : Rectangle(native));
 
+	full_.width = width_;
+	full_.height = height_;
+	full_.halved = false;
+	full_.variance = 1.0f;
+	halved_.width = width_ / 4 * 2;
+	halved_.height = height_ / 4 * 2;
+	halved_.halved = true;
+	halved_.variance = 0.39f;
+
 	inputBufferCount_ = inputCfg.bufferCount;
 
 	return 0;
@@ -548,8 +571,9 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const Output &out
 	 * equal to the stride.
 	 */
 	GLfloat firstRed[] = { firstRed_x_, firstRed_y_ };
-	GLfloat imgSize[] = { (GLfloat)width_,
-			      (GLfloat)height_ };
+	const RawPath &path = rawPath(output);
+	GLfloat imgSize[] = { (GLfloat)path.width,
+			      (GLfloat)path.height };
 	GLfloat Step[] = { static_cast<float>(bytesPerPixel_) / (inputConfig_.stride - 1),
 			   1.0f / (height_ - 1) };
 	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
@@ -582,8 +606,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const Output &out
 	 * To simultaneously sample multiple textures we need to use multiple
 	 * texture units
 	 */
-	glUniform1i(textureUniformBayerDataIn_, denoise_ ? bayerImage_->texture_unit_uniform_id_
-						       : eglImageIn.texture_unit_uniform_id_);
+	useImage(textureUniformBayerDataIn_, denoise_ ? *path.bayerImage : eglImageIn);
 
 	/*
 	 * These values are:
@@ -670,9 +693,9 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const Output &out
 	/*
 	 * Chroma noise reduction
 	 */
-	if (chroma_ && chromaA_)
-		glUniform1i(chromaUniformDataIn_, chromaA_->texture_unit_uniform_id_);
-	glUniform1f(chromaStrengthUniform_, chroma_ && chromaA_ ? params.chromaStrength : 0.0f);
+	if (chroma_ && path.chromaA)
+		useImage(chromaUniformDataIn_, *path.chromaA);
+	glUniform1f(chromaStrengthUniform_, chroma_ && path.chromaA ? params.chromaStrength : 0.0f);
 	glUniform1f(demosaicHpfUniform_, params.demosaicHpf);
 
 	return;
@@ -961,46 +984,80 @@ int DebayerEGL::drawPass(GLuint programId, eGLImage &target)
 	return 0;
 }
 
+/* Use an image that shares its texture unit with others */
+void DebayerEGL::useImage(GLint uniform, eGLImage &image)
+{
+	egl_.activateBindTexture(image);
+	glUniform1i(uniform, image.texture_unit_uniform_id_);
+}
+
+/* The path with enough pixels for the output */
+DebayerEGL::RawPath &DebayerEGL::rawPath(const Output &output)
+{
+	return denoise_ && output.size.width <= halved_.width &&
+			       output.size.height <= halved_.height
+		       ? halved_
+		       : full_;
+}
+
+/* Halve the packed raw input, for the path with a quarter of the pixels */
+int DebayerEGL::binGPU(eGLImage &eglImageIn)
+{
+	if (!binImage_) {
+		binImage_ = std::make_unique<eGLImage>(GL_RGBA, halved_.width, halved_.height,
+						       halved_.width * 4, GL_TEXTURE12, 12);
+		egl_.createTexture2D(*binImage_, nullptr, GL_NEAREST);
+	}
+
+	glUseProgram(binProgramId_);
+	useImage(binTexRaw_, eglImageIn);
+	glUniform2f(binTexSize_, halved_.width, halved_.height);
+	glUniform2f(binRawSize_, inputConfig_.stride, height_);
+
+	return drawPass(binProgramId_, *binImage_);
+}
+
 /*
  * Noise reduction pass: the packed raw input to one 16-bit value per pixel in
  * an RGBA8 texture of the input size, which the debayer pass then samples.
  * With the noise reduction off it only unpacks the full 10 bits.
  */
-int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params)
+int DebayerEGL::denoiseGPU(eGLImage &eglImageIn, RawPath &path, const DebayerParams &params)
 {
-	if (!dnImage_) {
-		dnImage_ = std::make_unique<eGLImage>(GL_RGBA, width_, height_, width_ * 4,
-						      GL_TEXTURE6, 6);
-		egl_.createTexture2D(*dnImage_, nullptr, GL_NEAREST);
+	if (!path.dnImage) {
+		path.dnImage = std::make_unique<eGLImage>(GL_RGBA, path.width, path.height,
+							  path.width * 4, GL_TEXTURE6, 6);
+		egl_.createTexture2D(*path.dnImage, nullptr, GL_NEAREST);
 	}
 
-	glUseProgram(dnProgramId_);
-	glUniform1i(dnTexRaw_, eglImageIn.texture_unit_uniform_id_);
-	glUniform2f(dnTexSize_, width_, height_);
-	glUniform2f(dnRawSize_, inputConfig_.stride, height_);
-	glUniform2f(dnFirstRed_, firstRed_x_, firstRed_y_);
-	glUniform1f(dnBlackLevel_, params.blackLevel[1]);
-	glUniform3f(dnModel_, params.denoiseSlope, params.denoiseOffset,
-		    params.denoiseRbScale);
+	const DenoiseProgram &program = dnPrograms_[path.halved];
+	glUseProgram(program.id);
+	useImage(program.texRaw, path.halved ? *binImage_ : eglImageIn);
+	glUniform2f(program.texSize, path.width, path.height);
+	glUniform2f(program.rawSize, inputConfig_.stride, height_);
+	glUniform2f(program.firstRed, firstRed_x_, firstRed_y_);
+	glUniform1f(program.blackLevel, params.blackLevel[1]);
+	glUniform3f(program.model, params.denoiseSlope * path.variance,
+		    params.denoiseOffset * path.variance, params.denoiseRbScale);
 
-	return drawPass(dnProgramId_, *dnImage_);
+	return drawPass(program.id, *path.dnImage);
 }
 
 /*
  * Chroma noise reduction: the quads of the noise reduced raw data to Y, u, v
  * in a half resolution half float texture, then blur u and v horizontally
- * and vertically. The result ends up in chromaA_, which the debayer pass
+ * and vertically. The result ends up in chromaA, which the debayer pass
  * samples with linear filtering.
  */
-int DebayerEGL::chromaGPU(const DebayerParams &params)
+int DebayerEGL::chromaGPU(RawPath &path, const DebayerParams &params)
 {
-	if (!chromaA_) {
-		uint32_t w = (width_ + 1) / 2;
-		uint32_t h = (height_ + 1) / 2;
+	if (!path.chromaA) {
+		uint32_t w = (path.width + 1) / 2;
+		uint32_t h = (path.height + 1) / 2;
 
-		chromaA_ = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE7, 7);
-		chromaB_ = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE8, 8);
-		for (eGLImage *image : { chromaA_.get(), chromaB_.get() }) {
+		path.chromaA = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE7, 7);
+		path.chromaB = std::make_unique<eGLImage>(GL_RGBA, w, h, w * 8, GL_TEXTURE8, 8);
+		for (eGLImage *image : { path.chromaA.get(), path.chromaB.get() }) {
 			egl_.activateBindTexture(*image);
 			glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, w, h, 0, GL_RGBA,
 				     GL_HALF_FLOAT_OES, nullptr);
@@ -1012,26 +1069,26 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
 	}
 
 	glUseProgram(cqProgramId_);
-	glUniform1i(cqTexIn_, bayerImage_->texture_unit_uniform_id_);
-	glUniform2f(cqTexSize_, width_, height_);
+	useImage(cqTexIn_, *path.bayerImage);
+	glUniform2f(cqTexSize_, path.width, path.height);
 	glUniform2f(cqFirstRed_, firstRed_x_, firstRed_y_);
 	glUniform1f(cqBlackLevel_, params.blackLevel[1]);
-	if (drawPass(cqProgramId_, *chromaA_))
+	if (drawPass(cqProgramId_, *path.chromaA))
 		return -ENODEV;
 
 	glUseProgram(cbProgramId_);
-	glUniform4f(cbModel_, params.noiseSlope, params.noiseOffset,
+	glUniform4f(cbModel_, params.noiseSlope * path.variance, params.noiseOffset * path.variance,
 		    0.5f / (params.chromaGuide * params.chromaGuide),
 		    0.5f / (params.chromaRange * params.chromaRange));
 
-	glUniform1i(cbTexIn_, chromaA_->texture_unit_uniform_id_);
-	glUniform2f(cbStep_, 1.0f / chromaA_->width_, 0.0f);
-	if (drawPass(cbProgramId_, *chromaB_))
+	useImage(cbTexIn_, *path.chromaA);
+	glUniform2f(cbStep_, 1.0f / path.chromaA->width_, 0.0f);
+	if (drawPass(cbProgramId_, *path.chromaB))
 		return -ENODEV;
 
-	glUniform1i(cbTexIn_, chromaB_->texture_unit_uniform_id_);
-	glUniform2f(cbStep_, 0.0f, 1.0f / chromaA_->height_);
-	return drawPass(cbProgramId_, *chromaA_);
+	useImage(cbTexIn_, *path.chromaB);
+	glUniform2f(cbStep_, 0.0f, 1.0f / path.chromaA->height_);
+	return drawPass(cbProgramId_, *path.chromaA);
 }
 
 /*
@@ -1052,34 +1109,57 @@ int DebayerEGL::sharpenGPU(eGLImage &source, eGLImage &target, const DebayerPara
 	return drawPass(shProgramId_, target);
 }
 
-int DebayerEGL::tnrGPU(const DebayerParams &params)
+int DebayerEGL::tnrGPU(RawPath &path, const DebayerParams &params)
 {
 	for (unsigned int i = 0; i < 2; i++) {
-		if (tnrImage_[i])
+		if (path.tnrImage[i])
 			continue;
-		tnrImage_[i] = std::make_unique<eGLImage>(GL_RGBA, width_, height_, width_ * 4,
-							  GL_TEXTURE9 + i, 9 + i);
-		egl_.createTexture2D(*tnrImage_[i], nullptr, GL_NEAREST);
-		tnrValid_ = false;
+		path.tnrImage[i] = std::make_unique<eGLImage>(GL_RGBA, path.width, path.height,
+							      path.width * 4, GL_TEXTURE9 + i, 9 + i);
+		egl_.createTexture2D(*path.tnrImage[i], nullptr, GL_NEAREST);
+		path.tnrValid = false;
 	}
 
-	eGLImage &prev = tnrValid_ ? *tnrImage_[tnrIndex_] : *dnImage_;
-	tnrIndex_ ^= 1;
-	eGLImage &out = *tnrImage_[tnrIndex_];
+	eGLImage &prev = path.tnrValid ? *path.tnrImage[path.tnrIndex] : *path.dnImage;
+	path.tnrIndex ^= 1;
+	eGLImage &out = *path.tnrImage[path.tnrIndex];
 
 	glUseProgram(tnrProgramId_);
-	glUniform1i(tnrTexCur_, dnImage_->texture_unit_uniform_id_);
-	glUniform1i(tnrTexPrev_, prev.texture_unit_uniform_id_);
-	glUniform2f(tnrTexSize_, width_, height_);
+	useImage(tnrTexCur_, *path.dnImage);
+	useImage(tnrTexPrev_, prev);
+	glUniform2f(tnrTexSize_, path.width, path.height);
 	glUniform1f(tnrBlackLevel_, params.blackLevel[1]);
-	glUniform4f(tnrModel_, params.noiseSlope, params.noiseOffset, params.tnrScale,
-		    params.tnrCurrent);
+	glUniform4f(tnrModel_, params.noiseSlope * path.variance, params.noiseOffset * path.variance,
+		    params.tnrScale, params.tnrCurrent);
 	glUniform2f(tnrMotion_, params.tnrMotionLow, params.tnrMotionHigh);
 	if (drawPass(tnrProgramId_, out))
 		return -ENODEV;
 
-	tnrValid_ = true;
-	bayerImage_ = &out;
+	path.tnrValid = true;
+	path.bayerImage = &out;
+	return 0;
+}
+
+/* The passes on the raw data, before those that depend on the output */
+int DebayerEGL::runRawPath(eGLImage &eglImageIn, RawPath &path, const DebayerParams &params)
+{
+	if (path.halved && binGPU(eglImageIn))
+		return -ENODEV;
+
+	if (denoiseGPU(eglImageIn, path, params))
+		return -ENODEV;
+
+	path.bayerImage = path.dnImage.get();
+	if (params.tnrCurrent < 1.0f) {
+		if (tnrGPU(path, params))
+			return -ENODEV;
+	} else {
+		path.tnrValid = false;
+	}
+
+	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(path, params))
+		return -ENODEV;
+
 	return 0;
 }
 
@@ -1127,20 +1207,20 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, const std::vector<FrameBuffer *> 
 		return -ENOMEM;
 
 	if (denoise_) {
-		if (denoiseGPU(*eglImageIn, params))
-			return -ENODEV;
+		/* In high quality the full size keeps its history for the next frames */
+		bool full = params.highQuality, halved = false;
+		for (unsigned int i = 0; i < outputs.size(); i++) {
+			if (outputs[i])
+				(rawPath(outputs_[i]).halved ? halved : full) = true;
+		}
 
-		bayerImage_ = dnImage_.get();
-		if (params.tnrCurrent < 1.0f) {
-			if (tnrGPU(params))
+		for (auto [path, wanted] : { std::pair{ &halved_, halved }, std::pair{ &full_, full } }) {
+			if (!wanted)
+				path->tnrValid = false;
+			else if (runRawPath(*eglImageIn, *path, params))
 				return -ENODEV;
-		} else {
-			tnrValid_ = false;
 		}
 	}
-
-	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(params))
-		return -ENODEV;
 
 	for (unsigned int i = 0; i < outputs.size(); i++) {
 		if (outputs[i] && renderOutput(*eglImageIn, outputs_[i], outputs[i], params))
@@ -1257,15 +1337,18 @@ void DebayerEGL::stop()
 	toneImage_.reset();
 	clutImage_.reset();
 	ltmImage_.reset();
-	dnImage_.reset();
-	chromaA_.reset();
-	chromaB_.reset();
-	tnrImage_[0].reset();
-	tnrImage_[1].reset();
-	tnrValid_ = false;
-	bayerImage_ = nullptr;
+	binImage_.reset();
+	for (RawPath *path : { &full_, &halved_ }) {
+		path->dnImage.reset();
+		path->tnrImage[0].reset();
+		path->tnrImage[1].reset();
+		path->chromaA.reset();
+		path->chromaB.reset();
+		path->tnrValid = false;
+		path->bayerImage = nullptr;
+	}
 
-	for (GLuint *id : { &dnProgramId_, &cqProgramId_, &cbProgramId_, &tnrProgramId_,
+	for (GLuint *id : { &dnPrograms_[0].id, &dnPrograms_[1].id, &binProgramId_, &cqProgramId_, &cbProgramId_, &tnrProgramId_,
 			    &shProgramId_ }) {
 		if (*id)
 			glDeleteProgram(*id);

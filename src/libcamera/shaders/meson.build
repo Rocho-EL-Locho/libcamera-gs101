@@ -6,6 +6,7 @@ shader_files = files([
     'bayer_1x_packed.frag',
     'bayer_unpacked.frag',
     'bayer_unpacked.vert',
+    'bin.frag',
     'chroma.frag',
     'denoise.frag',
     'identity.vert',

@@ -115,6 +115,12 @@ struct DebayerParams {
 	float tnrMotionHigh = 3.0f;
 
 	/*
+	 * Compute the full size also if no output needs it yet, so that the
+	 * temporal noise reduction has a history for the photo that follows.
+	 */
+	bool highQuality = false;
+
+	/*
 	 * Luminance sharpening of the output: unsharp mask amount (0 = off),
 	 * coring and halo limit in output levels (0..1).
 	 */

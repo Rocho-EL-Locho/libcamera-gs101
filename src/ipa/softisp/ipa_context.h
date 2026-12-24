@@ -150,6 +150,9 @@ struct IPAFrameContext : public FrameContext {
 	/* Lit by the main flash */
 	bool flash;
 
+	/* Noise reduction in the full size, for photos */
+	bool highQuality;
+
 	float gamma;
 	std::optional<float> contrast;
 	std::optional<float> saturation;

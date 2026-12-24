@@ -6,10 +6,13 @@
 #include "denoise.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include <libcamera/base/log.h>
 #include <libcamera/base/utils.h>
+
+#include <libcamera/control_ids.h>
 
 #include "softisp/ipa_context.h"
 
@@ -79,7 +82,7 @@ namespace ipa::softisp::algorithms {
  * A strength of 0 turns the noise reduction off, without 'chroma', 'temporal'
  * or 'sharpen' there is no chroma or temporal noise reduction or sharpening.
  */
-int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningData)
+int Denoise::init(IPAContext &context, const ValueNode &tuningData)
 {
 	if (tuningData.contains("noiseTable")) {
 		if (parseNoiseTable(tuningData["noiseTable"]))
@@ -153,6 +156,13 @@ int Denoise::init([[maybe_unused]] IPAContext &context, const ValueNode &tuningD
 		LOG(IPASoftDenoise, Error) << "Invalid 'demosaic'";
 		return -EINVAL;
 	}
+
+	const std::array modes = {
+		ControlValue(controls::draft::NoiseReductionModeFast),
+		ControlValue(controls::draft::NoiseReductionModeHighQuality),
+	};
+	context.ctrlMap[&controls::draft::NoiseReductionMode] =
+		ControlInfo(modes, controls::draft::NoiseReductionModeFast);
 
 	return 0;
 }
@@ -259,11 +269,29 @@ double Denoise::interpolate(const std::vector<double> &gains,
 	return values[k - 1] + f * (values[k] - values[k - 1]);
 }
 
+/*
+ * Small outputs get their noise reduction at half the size of the sensor. In
+ * the mode HighQuality it runs in the full size as well. Applications ask for
+ * that some requests before a photo, the temporal noise reduction then has
+ * frames to work with.
+ */
+void Denoise::queueRequest([[maybe_unused]] IPAContext &context,
+			   [[maybe_unused]] const uint32_t frame,
+			   IPAFrameContext &frameContext, const ControlList &controls)
+{
+	const auto &mode = controls.get(controls::draft::NoiseReductionMode);
+
+	frameContext.highQuality =
+		mode && *mode == controls::draft::NoiseReductionModeHighQuality;
+}
+
 void Denoise::prepare(IPAContext &context,
 		      [[maybe_unused]] const uint32_t frame,
-		      [[maybe_unused]] IPAFrameContext &frameContext,
+		      IPAFrameContext &frameContext,
 		      DebayerParams *params)
 {
+	params->highQuality = frameContext.highQuality;
+
 	const auto &agc = context.activeState.agc;
 	const double gain = std::max(agc.again, 1.0) * (agc.dgain > 0.0 ? agc.dgain : 1.0);
 	double slope, offset;
