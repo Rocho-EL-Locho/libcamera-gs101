@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0-r55 (2026-12-24)
+
+- Optical image stabilizer of the main camera (needs linux-gs101 7.3.10-r337): on while the camera runs, follows the focus
+  position, control `OpticalStabilizationMode`.
+- Flash for photos: `FlashMode` and `AePrecaptureTrigger`. A weak light first measures the scene and helps the autofocus, then
+  one request is lit by the flash. Only active with a section `Flash:` in the tuning file of the camera.
+- The metering before the flash is limited in milliseconds instead of frames. In the dark a photo could take up to 13 s.
+- The exposure of the auto exposure is smoothed over time for the tone mapping; the statistics on the CPU are kept per thread.
+- Autofocus: thresholds of the phase detection from the tuning file, its zero point is learned after a contrast scan.
+
 ## 0.8.0-r54 (2026-12-19)
 
 - Rebased onto libcamera 0.8.0. Four backports are part of it now (debayer log and matrix fixes, IMX355 properties)
