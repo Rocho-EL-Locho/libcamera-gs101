@@ -464,10 +464,11 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	}
 
 	/*
-	 * Don't pass x,y from window_ since process() already adjusts for it.
-	 * But crop the window to 2/3 of its width and height for speedup.
+	 * Measure the whole picture whatever the size of the output, which only
+	 * shows it scaled. The grids of the IPA for the tone mapping and the lens
+	 * shading refer to the whole picture as well.
 	 */
-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(window_.size()));
+	stats_->setWindow(quadBayer_ ? window_ : Rectangle(nativeOutputSize_));
 
 	inputBufferCount_ = inputCfg.bufferCount;
 	outputBufferCount_ = outputCfg.bufferCount;
@@ -534,12 +535,18 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 				? 1.0f
 				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
 					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
-	GLfloat trans = -(1.0f - scale);
+	/* The same amount on both sides */
+	GLfloat transX = scale - 1.0f;
+	GLfloat transY = scale - 1.0f;
+	if (!quadBayer_) {
+		transX -= scale - (GLfloat)outputSize_.width / width_;
+		transY -= scale - (GLfloat)outputSize_.height / height_;
+	}
 	GLfloat projMatrix[] = {
 		scale, 0, 0, 0,
 		0, scale, 0, 0,
 		0, 0, 1, 0,
-		trans, trans, 0, 1
+		transX, transY, 0, 1
 	};
 	/* Static const coordinates */
 	static const GLfloat vcoordinates[4][2] = {
