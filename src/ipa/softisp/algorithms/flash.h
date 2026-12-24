@@ -7,6 +7,8 @@
 
 #include <vector>
 
+#include <libcamera/base/utils.h>
+
 #include "algorithm.h"
 #include "flash_meter.h"
 
@@ -41,6 +43,7 @@ private:
 	static void led(IPAContext &context, int32_t mode, int32_t current);
 	std::vector<double> levels(const IPAContext &context, const SwIspStats *stats) const;
 	void split(IPAContext &context, double tet) const;
+	void enter(Phase phase);
 	void converge();
 	void finish(IPAContext &context, const IPAFrameContext &frameContext,
 		    const std::vector<double> &level, double tet);
@@ -51,14 +54,15 @@ private:
 	int32_t mainCurrent_;
 	int32_t torchCurrent_;
 	unsigned int settleFrames_;
-	unsigned int timeoutFrames_;
-	unsigned int focusFrames_;
+	utils::Duration timeout_;
+	utils::Duration focusTimeout_;
 	double tolerance_;
 
 	/* State */
 	Phase phase_ = Phase::Idle;
 	FlashMeter meter_;
 	unsigned int frames_ = 0;
+	utils::time_point start_;
 	unsigned int stable_ = 0;
 	bool focused_ = false;
 	double lastTet_ = 0.0;

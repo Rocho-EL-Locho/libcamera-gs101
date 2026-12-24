@@ -24,8 +24,8 @@
  *       centreWeight: 0          # of a lit region, 0 = all blocks the same
  *       saturation: 940          # level, 956 is the highest one
  *       settleFrames: 3
- *       timeout: 45              # frames, before and after the focus
- *       focusTimeout: 90         # frames, 0 = no autofocus
+ *       timeout: 700             # ms, before and after the focus
+ *       focusTimeout: 2000       # ms, 0 = no autofocus
  *       tolerance: 0.03
  *
  * Not from Android: the convergence test and its limits, and the split of the
@@ -38,6 +38,7 @@
 #include "flash.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 #include <libcamera/base/log.h>
@@ -54,6 +55,9 @@ LOG_DEFINE_CATEGORY(IPASoftFlash)
 static constexpr unsigned int kBlock = 4;
 static constexpr unsigned int kBlocksX = SwIspStats::kAeGridWidth / kBlock;
 static constexpr unsigned int kBlocksY = SwIspStats::kAeGridHeight / kBlock;
+
+/* Without statistics for this long the sensor format does not deliver any */
+static constexpr utils::Duration kNoStatistics = std::chrono::seconds(4);
 
 int Flash::init(IPAContext &context, const ValueNode &tuningData)
 {
@@ -81,8 +85,10 @@ int Flash::init(IPAContext &context, const ValueNode &tuningData)
 		std::clamp(tuningData["centreWeight"].get<double>(0.0), 0.0, 1.0);
 	meterTuning_.saturation = tuningData["saturation"].get<double>(940.0);
 	settleFrames_ = tuningData["settleFrames"].get<unsigned int>(3);
-	timeoutFrames_ = tuningData["timeout"].get<unsigned int>(45);
-	focusFrames_ = tuningData["focusTimeout"].get<unsigned int>(90);
+	/* In milliseconds: the software ISP does not measure every frame */
+	timeout_ = std::chrono::milliseconds(tuningData["timeout"].get<unsigned int>(700));
+	focusTimeout_ =
+		std::chrono::milliseconds(tuningData["focusTimeout"].get<unsigned int>(2000));
 	tolerance_ = tuningData["tolerance"].get<double>(0.03);
 
 	context.ctrlMap[&controls::draft::FlashMode] =
@@ -143,9 +149,8 @@ void Flash::queueRequest(IPAContext &context, [[maybe_unused]] const uint32_t fr
 			return;
 		}
 		context.activeState.flash.metered = false;
-		phase_ = Phase::Ambient;
-		frames_ = 0;
-		focused_ = !focusFrames_ || !context.configuration.lens.present;
+		enter(Phase::Ambient);
+		focused_ = !focusTimeout_ || !context.configuration.lens.present;
 	} else if (*trigger == controls::draft::AePrecaptureTriggerCancel) {
 		if (phase_ != Phase::Idle && phase_ != Phase::Ambient)
 			led(context, controls::draft::FlashModeOff, 0);
@@ -202,10 +207,17 @@ void Flash::split(IPAContext &context, double tet) const
 		flash.dgain = std::clamp(gain / flash.gain, 1.0, config.dgainMax);
 }
 
+void Flash::enter(Phase phase)
+{
+	phase_ = phase;
+	frames_ = 0;
+	start_ = utils::clock::now();
+}
+
 /* Start to wait for exposure and white balance */
 void Flash::converge()
 {
-	phase_ = Phase::Converge;
+	enter(Phase::Converge);
 	stable_ = 0;
 	lastTet_ = 0.0;
 }
@@ -228,7 +240,8 @@ void Flash::finish(IPAContext &context, const IPAFrameContext &frameContext,
 	flash.metered = true;
 
 	LOG(IPASoftFlash, Debug)
-		<< "Metered after " << frames_ << " frames: TET " << tet << " -> " << flashTet
+		<< "Metered after " << frames_ << " frames, "
+		<< utils::Duration(utils::clock::now() - start_) << ": TET " << tet << " -> " << flashTet
 		<< " = " << flash.exposure << " lines x " << flash.gain << " x " << flash.dgain
 		<< ", " << flash.awb.colourTemperature << " K, gain "
 		<< frameContext.captured.gain << " before";
@@ -247,8 +260,9 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 		return;
 
 	frames_++;
-	const unsigned int timeout = phase_ == Phase::Focus ? focusFrames_ : timeoutFrames_;
-	if (frames_ > timeout + settleFrames_ && !(stats->valid && stats->aeValid)) {
+	const utils::Duration elapsed = utils::clock::now() - start_;
+	const bool late = elapsed > (phase_ == Phase::Focus ? focusTimeout_ : timeout_);
+	if (elapsed > kNoStatistics && !(stats->valid && stats->aeValid)) {
 		/* No statistics for the exposure from this sensor format */
 		LOG(IPASoftFlash, Warning) << "Metering timed out";
 		led(context, controls::draft::FlashModeOff, 0);
@@ -268,19 +282,19 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 	if (phase_ == Phase::Ambient) {
 		meter_.setAmbient(levels(context, stats), kBlocksX, tet);
 		led(context, controls::draft::FlashModeTorch, preCurrent_);
-		phase_ = Phase::Settle;
-		frames_ = 0;
+		enter(Phase::Settle);
 		return;
 	}
 
 	/* The autofocus starts with the frame after the request */
 	if (phase_ == Phase::Focus) {
-		if ((frames_ < 3 || context.activeState.lens.searching) &&
-		    frames_ <= focusFrames_)
+		if ((frames_ < 3 || context.activeState.lens.searching) && !late)
 			return;
-		LOG(IPASoftFlash, Debug) << "Focus after " << frames_ << " frames";
-		frames_ = 0;
+		LOG(IPASoftFlash, Debug)
+			<< "Focus after " << frames_ << " frames, " << elapsed
+			<< (late ? ", still searching" : "");
 		converge();
+		return;
 	}
 
 	const auto &gains = context.activeState.awb.automatic.gains;
@@ -292,7 +306,7 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 	lastGains_[0] = gains.r();
 	lastGains_[1] = gains.b();
 
-	if (stable_ < 2 && frames_ <= timeoutFrames_)
+	if (stable_ < 2 && !late)
 		return;
 	if (focused_) {
 		finish(context, frameContext, levels(context, stats), tet);
@@ -300,8 +314,7 @@ void Flash::process(IPAContext &context, [[maybe_unused]] const uint32_t frame,
 	}
 	context.activeState.lens.search = true;
 	focused_ = true;
-	phase_ = Phase::Focus;
-	frames_ = 0;
+	enter(Phase::Focus);
 }
 
 REGISTER_IPA_ALGORITHM(Flash, "Flash")
