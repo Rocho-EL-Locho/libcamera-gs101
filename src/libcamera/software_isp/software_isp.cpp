@@ -7,6 +7,7 @@
 
 #include "libcamera/internal/software_isp/software_isp.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <stdint.h>
@@ -328,12 +329,25 @@ int SoftwareIsp::configure(const StreamConfiguration &inputCfg,
 	if (ret < 0)
 		return ret;
 
+	outputStreams_.clear();
+	for (const StreamConfiguration &cfg : outputCfgs)
+		outputStreams_.push_back(cfg.stream());
+
 	LOG(SoftwareIsp, Info)
 		<< "Input " << inputCfg.size
 		<< "-" << BayerFormat::fromPixelFormat(inputCfg.pixelFormat)
 		<< " stride " << inputCfg.stride;
 
 	return 0;
+}
+
+/**
+ * \brief Retrieve the number of streams that can be produced at the same time
+ * \return The largest number of output configurations configure() accepts
+ */
+unsigned int SoftwareIsp::maxOutputs() const
+{
+	return debayer_ ? debayer_->maxOutputs() : 0;
 }
 
 /**
@@ -349,11 +363,12 @@ int SoftwareIsp::exportBuffers(const Stream *stream, unsigned int count,
 {
 	ASSERT(debayer_ != nullptr);
 
-	/* single output for now */
-	if (stream == nullptr)
+	const auto it = std::find(outputStreams_.begin(), outputStreams_.end(), stream);
+	if (stream == nullptr || it == outputStreams_.end())
 		return -EINVAL;
 
-	return dmaHeap_.exportBuffers(count, { debayer_->frameSize() }, buffers);
+	return dmaHeap_.exportBuffers(count, { debayer_->frameSize(it - outputStreams_.begin()) },
+				      buffers);
 }
 
 /**
@@ -396,21 +411,23 @@ int SoftwareIsp::queueBuffers(uint32_t frame, FrameBuffer *input,
 	if (outputs.empty())
 		return -EINVAL;
 
-	/* We only support a single stream for now. */
-	if (outputs.size() != 1)
-		return -EINVAL;
-
+	/* In the order of the configuration, streams without a buffer stay empty */
+	std::vector<FrameBuffer *> buffers(outputStreams_.size(), nullptr);
 	for (auto [stream, buffer] : outputs) {
-		if (!buffer)
+		const auto it = std::find(outputStreams_.begin(), outputStreams_.end(), stream);
+		if (!buffer || it == outputStreams_.end())
 			return -EINVAL;
+		buffers[it - outputStreams_.begin()] = buffer;
 	}
 
 	queuedInputBuffers_.push_back(input);
 
-	for (const auto &[stream, buffer] : outputs) {
-		queuedOutputBuffers_.push_back(buffer);
-		process(frame, input, buffer);
+	for (FrameBuffer *buffer : buffers) {
+		if (buffer)
+			queuedOutputBuffers_.push_back(buffer);
 	}
+
+	process(frame, input, buffers);
 
 	return 0;
 }
@@ -472,13 +489,15 @@ void SoftwareIsp::stop()
  * \brief Passes the input framebuffer to the ISP worker to process
  * \param[in] frame The frame number
  * \param[in] input The input framebuffer
- * \param[out] output The framebuffer to write the processed frame to
+ * \param[out] outputs The framebuffers to write the processed frame to, one per
+ * configured stream, or nullptr
  */
-void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output)
+void SoftwareIsp::process(uint32_t frame, FrameBuffer *input,
+			  const std::vector<FrameBuffer *> &outputs)
 {
 	ipa_->computeParams(frame);
 	debayer_->invokeMethod(&Debayer::process,
-			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+			       ConnectionTypeQueued, frame, input, outputs, debayerParams_);
 }
 
 void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)

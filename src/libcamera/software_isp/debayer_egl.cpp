@@ -428,50 +428,76 @@ int DebayerEGL::configure(const StreamConfiguration &inputCfg,
 	width_ = inputCfg.size.width;
 	height_ = inputCfg.size.height;
 
-	if (outputCfgs.size() != 1) {
+	if (outputCfgs.empty() || outputCfgs.size() > maxOutputs()) {
 		LOG(Debayer, Error)
 			<< "Unsupported number of output streams: "
 			<< outputCfgs.size();
 		return -EINVAL;
 	}
 
-	const StreamConfiguration &outputCfg = outputCfgs[0];
-	SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
-	std::tie(outputConfig_.stride, outputConfig_.frameSize) =
-		strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
+	const SizeRange outSizeRange = sizes(inputCfg.pixelFormat, inputCfg.size);
+	const Size &native = outSizeRange.max;
+	Size largest;
 
-	if (!outSizeRange.contains(outputCfg.size) || outputConfig_.stride != outputCfg.stride) {
-		LOG(Debayer, Error)
-			<< "Invalid output size/stride: "
-			<< "\n  " << outputCfg.size << " (" << outSizeRange << ")"
-			<< "\n  " << outputCfg.stride << " (" << outputConfig_.stride << ")";
-		return -EINVAL;
-	}
+	outputPixelFormat_ = outputCfgs[0].get().pixelFormat;
+	outputs_.clear();
 
-	outputPixelFormat_ = outputCfg.pixelFormat;
-	outputSize_ = outputCfg.size;
-	nativeOutputSize_ = outSizeRange.max;
+	for (const StreamConfiguration &outputCfg : outputCfgs) {
+		Output &output = outputs_.emplace_back();
 
-	if (quadBayer_) {
-		window_ = quadBayerStatsWindow(inputCfg.size, outputCfg.size);
-	} else {
-		window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
-			    ~(inputConfig_.patternSize.width - 1);
-		window_.y = ((inputCfg.size.height - outputCfg.size.height) / 2) &
-			    ~(inputConfig_.patternSize.height - 1);
-		window_.width = outputCfg.size.width;
-		window_.height = outputCfg.size.height;
+		std::tie(output.stride, output.frameSize) =
+			strideAndFrameSize(outputCfg.pixelFormat, outputCfg.size);
+
+		if (!outSizeRange.contains(outputCfg.size) || output.stride != outputCfg.stride) {
+			LOG(Debayer, Error)
+				<< "Invalid output size/stride: "
+				<< "\n  " << outputCfg.size << " (" << outSizeRange << ")"
+				<< "\n  " << outputCfg.stride << " (" << output.stride << ")";
+			return -EINVAL;
+		}
+
+		/* All outputs are rendered by the same shaders */
+		if (outputCfg.pixelFormat != outputPixelFormat_) {
+			LOG(Debayer, Error) << "Output streams with different pixel formats";
+			return -EINVAL;
+		}
+
+		output.size = outputCfg.size;
+		output.bufferCount = outputCfg.bufferCount;
+		largest.expandTo(output.size);
+
+		/*
+		 * Scale the output size from the native size the algorithm produces for
+		 * the input size. Keep the aspect ratio and prefer cropping over black
+		 * bars, the same amount on both sides.
+		 */
+		const Size &size = output.size;
+		output.scale = quadBayer_
+				       ? 1.0f
+				       : std::max((GLfloat)size.width / native.width,
+						  (GLfloat)size.height / native.height);
+		output.translate[0] = output.translate[1] = output.scale - 1.0f;
+		if (!quadBayer_) {
+			output.translate[0] -= output.scale - (GLfloat)size.width / width_;
+			output.translate[1] -= output.scale - (GLfloat)size.height / height_;
+		}
+
+		output.textureCoordinates =
+			softwareIspTextureCoordinates({ width_, height_ },
+						      quadBayer_ ? quadBayerStatsWindow(inputCfg.size, size)
+								 : Rectangle(size),
+						      quadBayer_);
 	}
 
 	/*
-	 * Measure the whole picture whatever the size of the output, which only
-	 * shows it scaled. The grids of the IPA for the tone mapping and the lens
+	 * Measure the whole picture whatever the size of the outputs, they only
+	 * show it scaled. The grids of the IPA for the tone mapping and the lens
 	 * shading refer to the whole picture as well.
 	 */
-	stats_->setWindow(quadBayer_ ? window_ : Rectangle(nativeOutputSize_));
+	stats_->setWindow(quadBayer_ ? quadBayerStatsWindow(inputCfg.size, largest)
+				     : Rectangle(native));
 
 	inputBufferCount_ = inputCfg.bufferCount;
-	outputBufferCount_ = outputCfg.bufferCount;
 
 	return 0;
 }
@@ -513,7 +539,8 @@ uint32_t DebayerEGL::preferredInputStride(const PixelFormat &inputFormat, const 
 	return info.stride(size.width, 0, 256);
 }
 
-void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerParams &params)
+void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const Output &output,
+					 const DebayerParams &params)
 {
 	/*
 	 * Raw Bayer 8-bit, and packed raw Bayer 10-bit/12-bit formats
@@ -526,27 +553,12 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	GLfloat Step[] = { static_cast<float>(bytesPerPixel_) / (inputConfig_.stride - 1),
 			   1.0f / (height_ - 1) };
 	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
-	/*
-	 * Scale the output size from the native size the algorithm produces for
-	 * the input size. Keep the aspect ratio and prefer cropping over black
-	 * bars.
-	 */
-	GLfloat scale = quadBayer_
-				? 1.0f
-				: std::max((GLfloat)outputSize_.width / nativeOutputSize_.width,
-					   (GLfloat)outputSize_.height / nativeOutputSize_.height);
-	/* The same amount on both sides */
-	GLfloat transX = scale - 1.0f;
-	GLfloat transY = scale - 1.0f;
-	if (!quadBayer_) {
-		transX -= scale - (GLfloat)outputSize_.width / width_;
-		transY -= scale - (GLfloat)outputSize_.height / height_;
-	}
+	const GLfloat scale = output.scale;
 	GLfloat projMatrix[] = {
 		scale, 0, 0, 0,
 		0, scale, 0, 0,
 		0, 0, 1, 0,
-		transX, transY, 0, 1
+		output.translate[0], output.translate[1], 0, 1
 	};
 	/* Static const coordinates */
 	static const GLfloat vcoordinates[4][2] = {
@@ -555,9 +567,6 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 		{ +1.0f, +1.0f },
 		{ +1.0f, -1.0f },
 	};
-	textureCoordinates_ = softwareIspTextureCoordinates({ width_, height_ }, window_,
-							    quadBayer_);
-
 	/* vertexIn - bayer_8.vert */
 	glEnableVertexAttribArray(attributeVertex_);
 	glVertexAttribPointer(attributeVertex_, 2, GL_FLOAT, GL_TRUE,
@@ -566,7 +575,7 @@ void DebayerEGL::setShaderVariableValues(eGLImage &eglImageIn, const DebayerPara
 	/* textureIn - bayer_8.vert */
 	glEnableVertexAttribArray(attributeTexture_);
 	glVertexAttribPointer(attributeTexture_, 2, GL_FLOAT, GL_TRUE,
-			      2 * sizeof(GLfloat), textureCoordinates_.data());
+			      2 * sizeof(GLfloat), output.textureCoordinates.data());
 
 	/*
 	 * Set the sampler2D to the respective texture unit for each texutre
@@ -866,13 +875,13 @@ eGLImage *DebayerEGL::getCachedInputFrameBuffer(FrameBuffer *input, std::optiona
 	return eglImageIn;
 }
 
-eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
+eGLImage *DebayerEGL::getCachedOutputFrameBuffer(Output &output, FrameBuffer *buffer)
 {
-	const SharedFD &fd = output->planes()[0].fd;
+	const SharedFD &fd = buffer->planes()[0].fd;
 	bool cache_miss = true;
 	eGLImage *eglImageOut;
 
-	for (auto &[ifd, img] : eglImageOutCache_) {
+	for (auto &[ifd, img] : output.images) {
 		if (ifd == fd) {
 			eglImageOut = img.get();
 			cache_miss = false;
@@ -881,17 +890,17 @@ eGLImage *DebayerEGL::getCachedOutputFrameBuffer(FrameBuffer *output)
 	}
 
 	if (cache_miss) {
-		if (eglImageOutCache_.size() >= outputBufferCount_) {
-			eglImageOutCache_.pop_front();
-			LOG(Debayer, Debug) << "Output cache " << outputBufferCount_ << " exceeded evicted entry";
+		if (output.images.size() >= output.bufferCount) {
+			output.images.pop_front();
+			LOG(Debayer, Debug) << "Output cache " << output.bufferCount << " exceeded evicted entry";
 		}
 
-		eglImageOutCache_.emplace_back(fd, std::make_unique<eGLImage>(GL_RGBA, outputSize_.width,
-									      outputSize_.height, outputConfig_.stride, GL_TEXTURE1, 1));
-		eglImageOut = eglImageOutCache_.back().second.get();
+		output.images.emplace_back(fd, std::make_unique<eGLImage>(GL_RGBA, output.size.width,
+									  output.size.height, output.stride, GL_TEXTURE1, 1));
+		eglImageOut = output.images.back().second.get();
 
-		if (egl_.createOutputDMABufTexture2D(*eglImageOut, output->planes()[0].fd.get())) {
-			eglImageOutCache_.pop_back();
+		if (egl_.createOutputDMABufTexture2D(*eglImageOut, buffer->planes()[0].fd.get())) {
+			output.images.pop_back();
 			return nullptr;
 		}
 	}
@@ -1030,14 +1039,17 @@ int DebayerEGL::chromaGPU(const DebayerParams &params)
  * result where nothing moved, into the other of two textures. Without a valid
  * previous result (first frame, after a pause) the current frame passes.
  */
-int DebayerEGL::sharpenGPU(eGLImage &output, const DebayerParams &params)
+int DebayerEGL::sharpenGPU(eGLImage &source, eGLImage &target, const DebayerParams &params)
 {
+	/* Each output has such an image, all at the same texture unit */
+	egl_.activateBindTexture(source);
+
 	glUseProgram(shProgramId_);
-	glUniform1i(shTexIn_, sharpImage_->texture_unit_uniform_id_);
-	glUniform2f(shStep_, 1.0f / sharpImage_->width_, 1.0f / sharpImage_->height_);
+	glUniform1i(shTexIn_, source.texture_unit_uniform_id_);
+	glUniform2f(shStep_, 1.0f / source.width_, 1.0f / source.height_);
 	glUniform3f(shParams_, params.sharpenAmount, params.sharpenCoring, params.sharpenHalo);
 
-	return drawPass(shProgramId_, output);
+	return drawPass(shProgramId_, target);
 }
 
 int DebayerEGL::tnrGPU(const DebayerParams &params)
@@ -1071,16 +1083,47 @@ int DebayerEGL::tnrGPU(const DebayerParams &params)
 	return 0;
 }
 
-int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
+/* The passes that depend on the size of the output: debayering and sharpening */
+int DebayerEGL::renderOutput(eGLImage &eglImageIn, Output &output, FrameBuffer *buffer,
+			     const DebayerParams &params)
 {
-	eGLImage *eglImageIn;
-	eGLImage *eglImageOut;
-
-	eglImageIn = getCachedInputFrameBuffer(input, inMapped, inDmaSyncer);
-	if (!eglImageIn)
-		return -ENOMEM;
-	eglImageOut = getCachedOutputFrameBuffer(output);
+	eGLImage *eglImageOut = getCachedOutputFrameBuffer(output, buffer);
 	if (!eglImageOut)
+		return -ENOMEM;
+
+	const bool sharpen = denoise_ && params.sharpenAmount > 0.0f;
+	if (sharpen && !output.sharpImage) {
+		output.sharpImage = std::make_unique<eGLImage>(GL_RGBA, output.size.width, output.size.height,
+							       output.size.width * 4, GL_TEXTURE11, 11);
+		egl_.createTexture2D(*output.sharpImage, nullptr, GL_NEAREST);
+	}
+
+	glUseProgram(programId_);
+	egl_.attachTextureToFBO(sharpen ? *output.sharpImage : *eglImageOut);
+	setShaderVariableValues(eglImageIn, output, params);
+
+	const Rectangle viewport = softwareIspViewport({ width_, height_ }, output.size,
+						       quadBayer_);
+	glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
+	glClear(GL_COLOR_BUFFER_BIT);
+	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
+
+	GLenum err = glGetError();
+	if (err != GL_NO_ERROR) {
+		LOG(eGL, Error) << "Drawing scene fail " << err;
+		return -ENODEV;
+	}
+
+	if (sharpen && sharpenGPU(*output.sharpImage, *eglImageOut, params))
+		return -ENODEV;
+
+	return 0;
+}
+
+int DebayerEGL::debayerGPU(FrameBuffer *input, const std::vector<FrameBuffer *> &outputs, const DebayerParams &params, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer)
+{
+	eGLImage *eglImageIn = getCachedInputFrameBuffer(input, inMapped, inDmaSyncer);
+	if (!eglImageIn)
 		return -ENOMEM;
 
 	if (denoise_) {
@@ -1099,57 +1142,43 @@ int DebayerEGL::debayerGPU(FrameBuffer *input, FrameBuffer *output, const Debaye
 	if (chroma_ && params.chromaStrength > 0.0f && chromaGPU(params))
 		return -ENODEV;
 
-	const bool sharpen = denoise_ && params.sharpenAmount > 0.0f;
-	if (sharpen && !sharpImage_) {
-		sharpImage_ = std::make_unique<eGLImage>(GL_RGBA, outputSize_.width, outputSize_.height,
-							 outputSize_.width * 4, GL_TEXTURE11, 11);
-		egl_.createTexture2D(*sharpImage_, nullptr, GL_NEAREST);
+	for (unsigned int i = 0; i < outputs.size(); i++) {
+		if (outputs[i] && renderOutput(*eglImageIn, outputs_[i], outputs[i], params))
+			return -ENODEV;
 	}
-
-	glUseProgram(programId_);
-	egl_.attachTextureToFBO(sharpen ? *sharpImage_ : *eglImageOut);
-	setShaderVariableValues(*eglImageIn, params);
-
-	const Rectangle viewport = softwareIspViewport({ width_, height_ }, outputSize_,
-						       quadBayer_);
-	glViewport(viewport.x, viewport.y, viewport.width, viewport.height);
-	glClear(GL_COLOR_BUFFER_BIT);
-	glDrawArrays(GL_TRIANGLE_FAN, 0, DEBAYER_OPENGL_COORDS);
-
-	GLenum err = glGetError();
-	if (err != GL_NO_ERROR) {
-		LOG(eGL, Error) << "Drawing scene fail " << err;
-		return -ENODEV;
-	}
-
-	if (sharpen && sharpenGPU(*eglImageOut, params))
-		return -ENODEV;
 
 	egl_.flushOutput();
 
 	return 0;
 }
 
-void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params)
+void DebayerEGL::process(uint32_t frame, FrameBuffer *input, const std::vector<FrameBuffer *> &outputs, const DebayerParams &params)
 {
 	egl_.assertThread();
 	bench_.startFrame();
 
 	/* Copy metadata from the input buffer */
-	FrameMetadata &metadata = output->_d()->metadata();
-	metadata.status = input->metadata().status;
-	metadata.sequence = input->metadata().sequence;
-	metadata.timestamp = input->metadata().timestamp;
+	for (FrameBuffer *output : outputs) {
+		if (!output)
+			continue;
+		FrameMetadata &metadata = output->_d()->metadata();
+		metadata.status = input->metadata().status;
+		metadata.sequence = input->metadata().sequence;
+		metadata.timestamp = input->metadata().timestamp;
+	}
 
 	std::optional<MappedFrameBuffer> inMapped;
 	std::optional<DmaSyncer> inDmaSyncer;
 
-	if (debayerGPU(input, output, params, &inMapped, &inDmaSyncer)) {
+	if (debayerGPU(input, outputs, params, &inMapped, &inDmaSyncer)) {
 		LOG(Debayer, Error) << "debayerGPU failed";
 		goto error;
 	}
 
-	metadata.planes()[0].bytesused = output->planes()[0].length;
+	for (FrameBuffer *output : outputs) {
+		if (output)
+			output->_d()->metadata().planes()[0].bytesused = output->planes()[0].length;
+	}
 
 	/* Calculate stats for the whole frame */
 	if (frame % SwStatsCpu::kStatPerNumFrames) {
@@ -1172,14 +1201,20 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output
 	egl_.syncOutput();
 	bench_.finishFrame();
 
-	outputBufferReady.emit(output);
+	for (FrameBuffer *output : outputs) {
+		if (output)
+			outputBufferReady.emit(output);
+	}
 	inputBufferReady.emit(input);
 
 	return;
 
 error:
 	bench_.finishFrame();
-	metadata.status = FrameMetadata::FrameError;
+	for (FrameBuffer *output : outputs) {
+		if (output)
+			output->_d()->metadata().status = FrameMetadata::FrameError;
+	}
 	return;
 }
 
@@ -1213,7 +1248,10 @@ int DebayerEGL::start()
 
 void DebayerEGL::stop()
 {
-	eglImageOutCache_.clear();
+	for (Output &output : outputs_) {
+		output.images.clear();
+		output.sharpImage.reset();
+	}
 	eglImageInCache_.clear();
 	lscImage_.reset();
 	toneImage_.reset();
@@ -1224,7 +1262,6 @@ void DebayerEGL::stop()
 	chromaB_.reset();
 	tnrImage_[0].reset();
 	tnrImage_[1].reset();
-	sharpImage_.reset();
 	tnrValid_ = false;
 	bayerImage_ = nullptr;
 

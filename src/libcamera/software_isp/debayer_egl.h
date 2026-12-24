@@ -57,7 +57,10 @@ public:
 	std::tuple<unsigned int, unsigned int> strideAndFrameSize(const PixelFormat &outputFormat, const Size &size) override;
 	uint32_t preferredInputStride(const PixelFormat &inputFormat, const Size &size) override;
 
-	void process(uint32_t frame, FrameBuffer *input, FrameBuffer *output, const DebayerParams &params) override;
+	unsigned int maxOutputs() const override { return 2; }
+	unsigned int frameSize(unsigned int output) override { return outputs_.at(output).frameSize; }
+
+	void process(uint32_t frame, FrameBuffer *input, const std::vector<FrameBuffer *> &outputs, const DebayerParams &params) override;
 	int start() override;
 	void stop() override;
 
@@ -67,10 +70,12 @@ public:
 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
 
 private:
+	struct Output;
+
 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
 	int getShaderVariableLocations();
-	void setShaderVariableValues(eGLImage &eGLImageIn, const DebayerParams &params);
+	void setShaderVariableValues(eGLImage &eGLImageIn, const Output &output, const DebayerParams &params);
 	void updateLensShading(const DebayerParams &params);
 	void updateLook(const DebayerParams &params);
 	void updateLtm(const DebayerParams &params);
@@ -84,11 +89,12 @@ private:
 	int denoiseGPU(eGLImage &eglImageIn, const DebayerParams &params);
 	int chromaGPU(const DebayerParams &params);
 	int tnrGPU(const DebayerParams &params);
-	int sharpenGPU(eGLImage &output, const DebayerParams &params);
-	int debayerGPU(FrameBuffer *input, FrameBuffer *output, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
+	int sharpenGPU(eGLImage &source, eGLImage &target, const DebayerParams &params);
+	int renderOutput(eGLImage &eglImageIn, Output &output, FrameBuffer *buffer, const DebayerParams &params);
+	int debayerGPU(FrameBuffer *input, const std::vector<FrameBuffer *> &outputs, const DebayerParams &params, std::optional<MappedFrameBuffer> *mappedInputBuffer, std::optional<DmaSyncer> *inputBufferDmaSyncer);
 
 	eGLImage *getCachedInputFrameBuffer(FrameBuffer *input, std::optional<MappedFrameBuffer> *inMapped, std::optional<DmaSyncer> *inDmaSyncer);
-	eGLImage *getCachedOutputFrameBuffer(FrameBuffer *output);
+	eGLImage *getCachedOutputFrameBuffer(Output &output, FrameBuffer *buffer);
 
 	/* Shader program identifiers */
 	GLuint vertexShaderId_ = 0;
@@ -97,9 +103,7 @@ private:
 
 	/* Pointer to object representing input texture */
 	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageInCache_;
-	std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> eglImageOutCache_;
 	unsigned int inputBufferCount_;
-	unsigned int outputBufferCount_;
 
 	/* Lens shading correction requested by the IPA (the grid comes in the params) */
 	bool lscEnabled_;
@@ -114,7 +118,6 @@ private:
 	GLint textureUniformStrideFactor_;
 	GLint textureUniformBayerFirstRed_;
 	GLint textureUniformProjMatrix_;
-	std::array<GLfloat, 8> textureCoordinates_;
 
 	GLint textureUniformBayerDataIn_;
 
@@ -214,17 +217,32 @@ private:
 	eGLImage *bayerImage_ = nullptr;
 
 	/*
-	 * Sharpening: the debayer pass renders into sharpImage_ (output size,
-	 * texture unit 11), the sharpening pass from there to the output
+	 * Sharpening: the debayer pass renders into Output::sharpImage (output
+	 * size, texture unit 11), the sharpening pass from there to the output
 	 */
 	GLuint shProgramId_ = 0;
 	GLint shTexIn_;
 	GLint shStep_;
 	GLint shParams_;
-	std::unique_ptr<eGLImage> sharpImage_;
 
-	Size nativeOutputSize_;
-	Rectangle window_;
+	/*
+	 * The streams. The passes on the raw data run once per frame, only the
+	 * debayer and the sharpening pass run for each output buffer.
+	 */
+	struct Output {
+		Size size;
+		unsigned int stride;
+		unsigned int frameSize;
+		unsigned int bufferCount;
+		/* From the input to the output, the picture is centred */
+		GLfloat scale;
+		GLfloat translate[2];
+		std::array<GLfloat, 8> textureCoordinates;
+		std::deque<std::pair<SharedFD, std::unique_ptr<eGLImage>>> images;
+		std::unique_ptr<eGLImage> sharpImage;
+	};
+	std::vector<Output> outputs_;
+
 	std::unique_ptr<SwStatsCpu> stats_;
 	eGL egl_;
 	uint32_t width_;

@@ -1414,10 +1414,23 @@ CameraConfiguration::Status SimpleCameraConfiguration::validate()
 	}
 
 	unsigned int processedCount = config_.size() - rawCount;
-	if (data_->pipe()->swIspEnabled() && processedCount > 1) {
+	if (data_->swIsp_ && processedCount > data_->swIsp_->maxOutputs()) {
 		LOG(SimplePipeline, Error)
-			<< "Software ISP does not support multiple processed streams";
+			<< "Software ISP does not support " << processedCount
+			<< " processed streams";
 		return Invalid;
+	}
+
+	/* The software ISP renders all its streams with the same shaders */
+	if (data_->swIsp_ && processedCount > 1) {
+		const auto first = std::find_if(config_.begin(), config_.end(),
+						[](const auto &cfg) { return !isRaw(cfg); });
+		for (StreamConfiguration &cfg : config_) {
+			if (isRaw(cfg) || cfg.pixelFormat == first->pixelFormat)
+				continue;
+			cfg.pixelFormat = first->pixelFormat;
+			status = Adjusted;
+		}
 	}
 
 	/*
@@ -1675,7 +1688,7 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 	if (roles.empty())
 		return config;
 
-	bool processedRequested = false;
+	unsigned int processedRequested = 0;
 	bool rawRequested = false;
 	for (const auto &role : roles)
 		if (role == StreamRole::Raw) {
@@ -1686,12 +1699,13 @@ SimplePipelineHandler::generateConfiguration(Camera *camera, std::span<const Str
 			}
 			rawRequested = true;
 		} else {
-			if (swIspEnabled_ && processedRequested) {
+			processedRequested++;
+			if (data->swIsp_ && processedRequested > data->swIsp_->maxOutputs()) {
 				LOG(SimplePipeline, Error)
-					<< "Software ISP can't capture multiple processed streams";
+					<< "Software ISP can't capture " << processedRequested
+					<< " processed streams";
 				return nullptr;
 			}
-			processedRequested = true;
 		}
 
 	/* Create the formats maps. */
