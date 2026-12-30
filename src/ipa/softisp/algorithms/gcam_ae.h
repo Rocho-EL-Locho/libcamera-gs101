@@ -12,6 +12,7 @@
 
 #include "agc.h"
 #include "algorithm.h"
+#include "flicker.h"
 #include "gcam_ae_protokoll.h"
 
 namespace libcamera {
@@ -41,6 +42,8 @@ private:
 	size_t fillStats(const IPAContext &context, const SwIspStats *stats);
 	void applyExposure(IPAContext &context, IPAFrameContext &frameContext,
 			   double exposureMs, double gain);
+	void detectFlicker(const IPAContext &context, const uint32_t frame,
+			   const IPAFrameContext &frameContext, const SwIspStats *stats);
 
 	/* Tuning */
 	std::string socketPath_;
@@ -56,6 +59,16 @@ private:
 	double maxHdrRatio_;
 	double maxDigitalGain_;
 	int timeoutMs_;
+
+	/* Period of lamps on the mains, 0 = not taken into account */
+	double flickerPeriodMs_;
+	FlickerDetector flickerDetector_;
+	FlickerExposure flickerExposure_;
+	uint32_t flickerFrame_;
+	double flickerTimeMs_;
+	/* Time and brightness when the light was last seen flickering */
+	double flickerSeenMs_;
+	double flickerSeenTet_;
 
 	int fd_ = -1;
 	utils::time_point nextConnect_;

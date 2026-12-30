@@ -18,7 +18,7 @@ endforeach
 
 if pipelines.contains('simple')
     # Parts of the soft ISP IPA without a dependency on its context
-    foreach name : ['flash_meter', 'gaf_pd', 'tet_filter']
+    foreach name : ['flash_meter', 'flicker', 'gaf_pd', 'tet_filter']
         exe = executable(name, [name + '.cpp',
                                 '../../src/ipa/softisp/algorithms' / name + '.cpp'],
                          dependencies : [libcamera_private, libipa_dep],
@@ -26,4 +26,16 @@ if pipelines.contains('simple')
                          include_directories : [test_includes_internal])
         test(name, exe, suite : 'ipa')
     endforeach
+
+    # The exposure control with a stand-in for its service
+    exe = executable('gcam_ae', ['gcam_ae.cpp',
+                                 '../../src/ipa/softisp/algorithms/agc.cpp',
+                                 '../../src/ipa/softisp/algorithms/flicker.cpp',
+                                 '../../src/ipa/softisp/algorithms/gcam_ae.cpp'],
+                     dependencies : [libcamera_private, libipa_dep],
+                     link_with : [test_libraries],
+                     include_directories : [test_includes_internal,
+                                            include_directories('../../src/ipa',
+                                                                '../../src/ipa/softisp')])
+    test('gcam_ae', exe, suite : 'ipa')
 endif

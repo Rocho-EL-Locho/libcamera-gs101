@@ -10,6 +10,7 @@ softisp_ipa_algorithms = files([
     'denoise.cpp',
     'flash.cpp',
     'flash_meter.cpp',
+    'flicker.cpp',
     'gaf_pd.cpp',
     'gcam_ae.cpp',
     'hdrnet.cpp',

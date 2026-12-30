@@ -1,5 +1,15 @@
 # Changelog
 
+## Unreleased
+
+- No more bands in the image under lamps that flicker with the mains. The exposure time is rounded to whole periods (10 ms with
+  50 Hz mains), and in scenes with a lamp in view the short exposure of the tone mapping does not go below one period any more; the
+  lamp itself gets a little brighter for that. The frequency comes from the time zone. Android has a flicker sensor next to the rear
+  cameras, here the bands themselves are searched for in the rows of the image; without them the short exposures for moving things stay.
+  Tried with simulated cameras and lamps (`test/ipa/flicker.cpp`, `test/ipa/gcam_ae.cpp`), **not on the phone yet**. With 60 Hz
+  mains and 30 images per second the bands stand still and are not found, only the rounding works there. Switch: `mainsFrequency: -1`
+  in the section `GcamAe:` of the tuning file.
+
 ## 0.8.0-r56 (2026-12-24)
 
 - A second processed stream on demand: a small view finder and photos in the full size from the same frame. The big one is only

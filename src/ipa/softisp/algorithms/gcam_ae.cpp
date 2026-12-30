@@ -9,9 +9,11 @@
 #include <chrono>
 #include <cmath>
 #include <errno.h>
+#include <filesystem>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
+#include <system_error>
 #include <unistd.h>
 
 #include <libcamera/base/log.h>
@@ -25,6 +27,14 @@ namespace libcamera {
 using namespace std::literals::chrono_literals;
 
 LOG_DEFINE_CATEGORY(IPASoftGcamAe)
+
+namespace {
+
+/* Another scene: look again whether the light flickers */
+constexpr double kFlickerSceneRatio = 2.0;
+constexpr double kFlickerRecheckMs = 10000.0;
+
+} /* namespace */
 
 namespace ipa::softisp::algorithms {
 
@@ -54,6 +64,7 @@ namespace ipa::softisp::algorithms {
  *       tolerance: 0.03
  *       maxHdrRatio: 4.0
  *       maxDigitalGain: 4.0     # of the sensor, beyond the analogue gain
+ *       mainsFrequency: 0       # Hz, 0 = by the time zone, -1 = ignore lamps
  *       timeout: 50             # ms
  *       fallback:               # Agc tuning, used without the service
  *         highlightQuantile: 0.02
@@ -82,6 +93,18 @@ int GcamAe::init(IPAContext &context, const ValueNode &tuningData)
 	maxDigitalGain_ = tuningData["maxDigitalGain"].get<double>(4.0);
 	timeoutMs_ = tuningData["timeout"].get<int>(50);
 
+	int mains = tuningData["mainsFrequency"].get<int>(0);
+	if (!mains) {
+		std::error_code error;
+		const std::string zone = std::filesystem::read_symlink("/etc/localtime", error).string();
+		const size_t start = zone.find("zoneinfo/");
+		mains = mainsFrequency(start == std::string::npos ? "" : zone.substr(start + 9));
+	}
+	flickerPeriodMs_ = mains > 0 ? 500.0 / mains : 0.0;
+	if (mains > 0)
+		flickerDetector_.setFrequency(2.0 * mains);
+	LOG(IPASoftGcamAe, Debug) << "Mains frequency " << mains << " Hz";
+
 	if (socketPath_.size() >= sizeof(sockaddr_un::sun_path) || kp_ <= 0.0 ||
 	    maxExposureMs_ <= minExposureMs_) {
 		LOG(IPASoftGcamAe, Error) << "Invalid tuning data";
@@ -98,6 +121,13 @@ int GcamAe::configure(IPAContext &context, const IPAConfigInfo &configInfo)
 	context.activeState.gcamAe = {};
 	context.activeState.gcamAe.hdrRatio = 1.0;
 	context.activeState.agc.dgain = 1.0;
+
+	flickerDetector_.reset();
+	flickerExposure_.reset();
+	flickerFrame_ = 0;
+	flickerTimeMs_ = 0.0;
+	flickerSeenMs_ = 0.0;
+	flickerSeenTet_ = 1.0;
 
 	return fallback_.configure(context, configInfo);
 }
@@ -271,6 +301,56 @@ size_t GcamAe::fillStats(const IPAContext &context, const SwIspStats *stats)
 	return static_cast<size_t>(zones) * 48;
 }
 
+/*
+ * Brightness of the rows for the search for flickering lamps. There is no time
+ * stamp here: the frames follow each other without a gap, only their length
+ * changes with the exposure.
+ */
+void GcamAe::detectFlicker(const IPAContext &context, const uint32_t frame,
+			   const IPAFrameContext &frameContext, const SwIspStats *stats)
+{
+	constexpr unsigned int width = SwIspStats::kAeGridWidth;
+	static_assert(FlickerDetector::kRows == SwIspStats::kAeGridHeight);
+
+	const auto &config = context.configuration.agc;
+	if (!flickerPeriodMs_ || !config.vblankDefault || frameContext.flash)
+		return;
+
+	const double lineMs = config.lineDuration.get<std::milli>();
+	const int32_t height = config.frameLengthDefault - *config.vblankDefault;
+	flickerTimeMs_ += (frame - flickerFrame_) * (height + frameContext.captured.vblank) * lineMs;
+	flickerFrame_ = frame;
+
+	FlickerDetector::Frame rows;
+	rows.timeMs = flickerTimeMs_;
+	rows.readoutMs = height * lineMs;
+	rows.exposureMs = frameContext.captured.exposure * lineMs;
+
+	const double black = context.activeState.blc.level;
+	for (unsigned int y = 0; y < FlickerDetector::kRows; y++) {
+		uint64_t sum = 0, count = 0;
+		for (unsigned int z = y * width; z < (y + 1) * width; z++) {
+			for (unsigned int c : { 1, 2 }) {
+				sum += stats->aeSum[c][z] + stats->aeSatSum[c][z];
+				count += stats->aeCount[c][z] + stats->aeSatCount[c][z];
+			}
+		}
+		const double mean = count ? static_cast<double>(sum) / count - black : 0.0;
+		rows.rows[y] = std::log(std::max(mean, 0.5));
+	}
+
+	const FlickerDetector::State before = flickerDetector_.state();
+	const FlickerDetector::State state = flickerDetector_.add(rows);
+	if (state != before && state == FlickerDetector::State::Flickering) {
+		flickerSeenMs_ = flickerTimeMs_;
+		flickerSeenTet_ = std::max(context.activeState.gcamAe.longTet, 1e-3);
+	}
+	if (state != before)
+		LOG(IPASoftGcamAe, Debug)
+			<< (state == FlickerDetector::State::Flickering ? "Flickering" : "Steady")
+			<< " light, " << flickerDetector_.modulation();
+}
+
 void GcamAe::applyExposure(IPAContext &context, IPAFrameContext &frameContext,
 			   double exposureMs, double gain)
 {
@@ -362,6 +442,8 @@ void GcamAe::process(IPAContext &context,
 		return;
 	}
 
+	detectFlicker(context, frame, frameContext, stats);
+
 	gcam_ae_anfrage request;
 	fillRequest(context, frameContext, request);
 	request.art = GCAM_AE_VOLL;
@@ -386,6 +468,24 @@ void GcamAe::process(IPAContext &context,
 	 * by (target / current)^kp, not at all within the tolerance.
 	 */
 	auto &ae = context.activeState.gcamAe;
+	if (flickerDetector_.state() == FlickerDetector::State::Flickering) {
+		/*
+		 * Exposures without bands say nothing about the light any more.
+		 * Forget it in a much brighter or darker scene; if there are
+		 * bands again, they are found in less than a second.
+		 */
+		const double change = answer.final_long_tet / flickerSeenTet_;
+		if (flickerTimeMs_ - flickerSeenMs_ > kFlickerRecheckMs &&
+		    (change > kFlickerSceneRatio || change < 1.0 / kFlickerSceneRatio))
+			flickerDetector_.reset();
+		else
+			/* A bit more, the controller stops within the tolerance */
+			answer.final_short_tet = flickerShortTet(answer.final_short_tet,
+								 answer.final_long_tet,
+								 flickerPeriodMs_ * config.againMin *
+									 (1.0 + 2.0 * tolerance_),
+								 flickerDetector_.modulation());
+	}
 	ae.statsTet = request.exposure_time_ms * request.gain_applied_so_far;
 	const double current = ae.shortTet > 0.0
 				       ? ae.shortTet
@@ -427,6 +527,18 @@ void GcamAe::process(IPAContext &context,
 			gain = next / exposureMs;
 		}
 	}
+
+	/*
+	 * Whole periods of the light, also as long as it is not known whether
+	 * it flickers. Without lamps the shorter time freezes motion better.
+	 */
+	if (flickerDetector_.state() != FlickerDetector::State::Steady)
+		flickerExposure_.adjust(flickerPeriodMs_,
+					{ maxExposureMs_, config.againMin,
+					  config.againMax * (config.dgainUnity ? std::min(maxDigitalGain_, config.dgainMax) : 1.0) },
+					exposureMs, gain);
+	else
+		flickerExposure_.reset();
 
 	applyExposure(context, frameContext, exposureMs, gain);
 
