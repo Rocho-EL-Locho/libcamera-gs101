@@ -27,11 +27,25 @@ if pipelines.contains('simple')
         test(name, exe, suite : 'ipa')
     endforeach
 
+    # The place to focus at
+    exe = executable('metering_region', ['metering_region.cpp',
+                                         '../../src/ipa/softisp/algorithms/af.cpp',
+                                         '../../src/ipa/softisp/algorithms/gaf_pd.cpp',
+                                         '../../src/ipa/softisp/algorithms/metering_region.cpp',
+                                         '../../src/ipa/softisp/algorithms/pdaf_client.cpp'],
+                     dependencies : [libcamera_private, libipa_dep],
+                     link_with : [test_libraries],
+                     include_directories : [test_includes_internal,
+                                            include_directories('../../src/ipa',
+                                                                '../../src/ipa/softisp')])
+    test('metering_region', exe, suite : 'ipa')
+
     # The exposure control with a stand-in for its service
     exe = executable('gcam_ae', ['gcam_ae.cpp',
                                  '../../src/ipa/softisp/algorithms/agc.cpp',
                                  '../../src/ipa/softisp/algorithms/flicker.cpp',
-                                 '../../src/ipa/softisp/algorithms/gcam_ae.cpp'],
+                                 '../../src/ipa/softisp/algorithms/gcam_ae.cpp',
+                                 '../../src/ipa/softisp/algorithms/metering_region.cpp'],
                      dependencies : [libcamera_private, libipa_dep],
                      link_with : [test_libraries],
                      include_directories : [test_includes_internal,

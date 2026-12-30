@@ -25,13 +25,20 @@
 #define GCAM_AE_VOLL 0		/* ProcessAeStats + Zerlegung der kurzen TET, mit Rasterdaten */
 #define GCAM_AE_ZERLEGEN 1	/* nur RunFactorizeTet für zerlege_tet, ohne Rasterdaten */
 
+/*
+ * Eine Stelle im Bild, die mehr zählt, z. B. wo der Nutzer getippt hat: links,
+ * rechts, oben und unten in 1/255 des Bildes. Ältere Dienste übergehen sie.
+ */
+#define GCAM_AE_BEREICH(x0, x1, y0, y1) \
+	((uint32_t)(x0) | (uint32_t)(x1) << 8 | (uint32_t)(y0) << 16 | (uint32_t)(y1) << 24)
+
 struct gcam_ae_anfrage {			/* 144 Byte, ohne Füllbytes */
 	uint32_t magie;
 	uint32_t art;			/* GCAM_AE_VOLL oder GCAM_AE_ZERLEGEN */
 	uint32_t zonen_h;		/* bg_region_h_num */
 	uint32_t zonen_v;		/* bg_region_v_num */
 	int32_t white_level;		/* Sättigung der Statistik (ohne Schwarzwert) */
-	uint32_t reserviert;
+	uint32_t bereich;		/* Messort: GCAM_AE_BEREICH(), mit bereich_gewicht */
 	int64_t timestamp_ns;
 
 	/* SensorInfo */
@@ -55,7 +62,7 @@ struct gcam_ae_anfrage {			/* 144 Byte, ohne Füllbytes */
 	float min_exposure_time_ms;
 	float max_exposure_time_ms;
 	float zerlege_tet;		/* nur bei GCAM_AE_ZERLEGEN: zu zerlegende TET */
-	uint32_t reserviert2;
+	float bereich_gewicht;		/* 0 = kein Messort, ganzes Bild (alle älteren Clients) */
 };
 
 struct gcam_ae_antwort {			/* 60 Byte */

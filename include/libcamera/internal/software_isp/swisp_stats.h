@@ -98,13 +98,26 @@ struct SwIspStats {
 	static constexpr unsigned int kAfGridHeight = 12;
 	static constexpr unsigned int kAfZones = kAfGridWidth * kAfGridHeight;
 	/**
-	 * \brief Zones of the focus window (the middle third of the image, the
-	 * window of the Af algorithm); only these zones are filled
+	 * \brief Zones of the focus window (first and behind the last column
+	 * and row); by default the middle third of the image
 	 */
-	static constexpr unsigned int kAfWindowX0 = 5;
-	static constexpr unsigned int kAfWindowX1 = 11;
-	static constexpr unsigned int kAfWindowY0 = 4;
-	static constexpr unsigned int kAfWindowY1 = 8;
+	struct AfWindow {
+		uint8_t x0 = 5;
+		uint8_t x1 = 11;
+		uint8_t y0 = 4;
+		uint8_t y1 = 8;
+
+		bool operator==(const AfWindow &other) const
+		{
+			return x0 == other.x0 && x1 == other.x1 &&
+			       y0 == other.y0 && y1 == other.y1;
+		}
+	};
+	/**
+	 * \brief The focus window of this frame, see DebayerParams::afWindow;
+	 * only its zones are filled
+	 */
+	AfWindow afWindow;
 	/**
 	 * \brief Focus value per zone: energy of the gAF band-pass filters on
 	 * the 2x2 block luminance (sum of four 8-bit values) of the sampled

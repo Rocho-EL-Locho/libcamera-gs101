@@ -7,6 +7,7 @@
 #pragma once
 
 #include <chrono>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -15,6 +16,7 @@
 
 #include "libcamera/internal/software_isp/swisp_stats.h"
 
+#include "metering_region.h"
 #include "pdaf_protokoll.h"
 
 namespace libcamera {
@@ -48,6 +50,7 @@ public:
 
 	int init(const ValueNode &tuningData);
 	void configure(const IPAConfigInfo &configInfo);
+	void setWindow(const std::optional<Region> &region) { region_ = region; }
 	void stop();
 
 	bool available() const { return pd_ && enabled_; }
@@ -73,6 +76,7 @@ private:
 	unsigned int sensorPdHeight_ = 0;
 	unsigned int grid_ = 4;
 	float window_[4] = {};			/* left, top, right, bottom */
+	std::optional<Region> region_;		/* instead of window_ */
 	double minConfidence_ = 0.8;
 	unsigned int minTiles_ = 4;
 

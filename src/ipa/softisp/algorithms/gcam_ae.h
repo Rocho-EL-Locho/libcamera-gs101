@@ -14,6 +14,7 @@
 #include "algorithm.h"
 #include "flicker.h"
 #include "gcam_ae_protokoll.h"
+#include "metering_region.h"
 
 namespace libcamera {
 
@@ -27,6 +28,9 @@ public:
 
 	int init(IPAContext &context, const ValueNode &tuningData) override;
 	int configure(IPAContext &context, const IPAConfigInfo &configInfo) override;
+	void queueRequest(IPAContext &context, const uint32_t frame,
+			  IPAFrameContext &frameContext,
+			  const ControlList &controls) override;
 	void process(IPAContext &context, const uint32_t frame,
 		     IPAFrameContext &frameContext,
 		     const SwIspStats *stats,
@@ -69,6 +73,9 @@ private:
 	/* Time and brightness when the light was last seen flickering */
 	double flickerSeenMs_;
 	double flickerSeenTet_;
+
+	/* Where to measure, by the application */
+	MeteringRegion region_;
 
 	int fd_ = -1;
 	utils::time_point nextConnect_;

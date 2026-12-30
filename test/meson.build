@@ -80,6 +80,12 @@ internal_tests = [
     {'name': 'yaml-parser', 'sources': ['yaml-parser.cpp']},
 ]
 
+if softisp_enabled
+    internal_tests += [
+        {'name': 'swstats-af-window', 'sources': ['swstats-af-window.cpp']},
+    ]
+endif
+
 internal_non_parallel_tests = [
     {'name': 'fence', 'sources': ['fence.cpp']},
     {'name': 'mapped-buffer', 'sources': ['mapped-buffer.cpp']},

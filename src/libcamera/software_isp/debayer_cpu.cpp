@@ -1071,6 +1071,7 @@ void DebayerCpu::process(uint32_t frame, FrameBuffer *input, const std::vector<F
 		return;
 	}
 
+	stats_->setAfWindow(params.afWindow);
 	stats_->startFrame(frame);
 
 	workPendingMutex_.lock();

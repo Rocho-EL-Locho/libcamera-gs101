@@ -11,6 +11,7 @@
 
 #include "libcamera/internal/software_isp/swstats_cpu.h"
 
+#include <algorithm>
 #include <string.h>
 
 #include <libcamera/base/log.h>
@@ -494,6 +495,7 @@ void SwStatsCpu::finishFrame(uint32_t frame, uint32_t bufferId)
 		sharedStats_->aeValid = aeGrid_;
 		if (aeGrid_) {
 			const SwIspStats &first = stats_[0];
+			sharedStats_->afWindow = afWindow_;
 			sharedStats_->aeSum = first.aeSum;
 			sharedStats_->aeCount = first.aeCount;
 			sharedStats_->aeSatSum = first.aeSatSum;
@@ -780,16 +782,36 @@ void SwStatsCpu::setupAeGrid()
 
 	/* One entry per 4-pixel group (5 bytes) of the packed line */
 	afZoneX_.resize(blocks);
-	afGroupBegin_ = blocks;
-	afGroupEnd_ = blocks;
-	for (unsigned int i = 0; i < blocks; i++) {
+	for (unsigned int i = 0; i < blocks; i++)
 		afZoneX_[i] = std::min(4 * i * SwIspStats::kAfGridWidth / window_.width,
 				       SwIspStats::kAfGridWidth - 1);
-		if (afZoneX_[i] >= SwIspStats::kAfWindowX0 && afGroupBegin_ == blocks)
-			afGroupBegin_ = i;
-		if (afZoneX_[i] >= SwIspStats::kAfWindowX1 && afGroupEnd_ == blocks)
-			afGroupEnd_ = i;
-	}
+	setupAfColumns();
+}
+
+/* First group of the focus window and the first one behind it */
+void SwStatsCpu::setupAfColumns()
+{
+	afGroupBegin_ = std::lower_bound(afZoneX_.begin(), afZoneX_.end(), afWindow_.x0) -
+			afZoneX_.begin();
+	afGroupEnd_ = std::lower_bound(afZoneX_.begin(), afZoneX_.end(), afWindow_.x1) -
+		      afZoneX_.begin();
+}
+
+/**
+ * \brief Choose the zones to gather the focus statistics in
+ * \param[in] window The window, in zones of the focus grid
+ *
+ * Takes effect with the next startFrame() and must not be called between
+ * startFrame() and finishFrame(). The statistics tell the window they were
+ * gathered with. (local)
+ */
+void SwStatsCpu::setAfWindow(const SwIspStats::AfWindow &window)
+{
+	if (window == afWindow_)
+		return;
+
+	afWindow_ = window;
+	setupAfColumns();
 }
 
 void SwStatsCpu::setAeRow(unsigned int y, unsigned int statsBufferIndex)
@@ -807,7 +829,7 @@ void SwStatsCpu::setAeRow(unsigned int y, unsigned int statsBufferIndex)
 	const unsigned int afY = std::min(y * SwIspStats::kAfGridHeight / window_.height,
 					  SwIspStats::kAfGridHeight - 1);
 	row.af = afY * SwIspStats::kAfGridWidth;
-	row.afActive = afY >= SwIspStats::kAfWindowY0 && afY < SwIspStats::kAfWindowY1;
+	row.afActive = afY >= afWindow_.y0 && afY < afWindow_.y1;
 }
 
 /*

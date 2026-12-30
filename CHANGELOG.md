@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Tap to focus and expose, like Android's camera applications: `AfMetering` with `AfMeteringWindows` and `AfWindows` (in pixels of
+  `ScalerCropMaximum`, the limits of the control tell how large that is). The autofocus searches at that place right away; when the
+  application goes back to `AfMeteringAuto`, the lens stays until the scene changes. The exposure takes the same place with some
+  surroundings, also with a fixed focus: libcamera has no such control for it, and Google's library in the gcam AE service takes the
+  place itself (needs the service of `oriole-camera` after 1.1.0, an older one ignores it). Tried with a simulated lens and scene
+  (`test/ipa/metering_region.cpp`) and the real statistics code (`test/swstats-af-window.cpp`), **not on the phone yet**.
+- Autofocus: the filters of the focus value no longer ring from the left edge of the window into it. In the first column that added 5 to
+  13 % of noise with a textured picture, more with little contrast.
 - No more bands in the image under lamps that flicker with the mains. The exposure time is rounded to whole periods (10 ms with
   50 Hz mains), and in scenes with a lamp in view the short exposure of the tone mapping does not go below one period any more; the
   lamp itself gets a little brighter for that. The frequency comes from the time zone. Android has a flicker sensor next to the rear

@@ -10,6 +10,7 @@
 
 #include "algorithm.h"
 #include "gaf_pd.h"
+#include "metering_region.h"
 #include "pdaf_client.h"
 
 namespace libcamera {
@@ -27,6 +28,8 @@ public:
 	void queueRequest(typename Module::Context &context, const uint32_t frame,
 			  typename Module::FrameContext &frameContext,
 			  const ControlList &controls) override;
+	void prepare(IPAContext &context, const uint32_t frame,
+		     IPAFrameContext &frameContext, DebayerParams *params) override;
 	void process(IPAContext &context, const uint32_t frame,
 		     IPAFrameContext &frameContext, const SwIspStats *stats,
 		     ControlList &metadata) override;
@@ -52,7 +55,9 @@ private:
 		double fv;
 	};
 
-	double measure(const SwIspStats *stats, double *luma) const;
+	static double measure(const SwIspStats *stats, double *luma);
+	void setRegion(IPAContext &context);
+	void watch();
 	int coarseStep(int position) const;
 	void startSearch(IPAContext &context);
 	void startFine(IPAContext &context);
@@ -128,6 +133,10 @@ private:
 	unsigned int pdWait_ = 0;		/* statistics to skip after a jump */
 	unsigned int startFrames_ = 3;
 	double lumaChange_ = 0.3;
+
+	/* Where to measure, by the application */
+	MeteringRegion region_;
+	SwIspStats::AfWindow window_;
 
 	/* State */
 	bool enabled_ = false;

@@ -9,6 +9,7 @@
 #include <deque>
 #include <iostream>
 #include <memory>
+#include <span>
 #include <string.h>
 #include <sys/socket.h>
 #include <sys/un.h>
@@ -16,6 +17,8 @@
 #include <unistd.h>
 
 #include <libcamera/base/file.h>
+
+#include <libcamera/control_ids.h>
 
 #include "libcamera/internal/yaml_parser.h"
 
@@ -54,6 +57,9 @@ public:
 
 	atomic<float> shortTet = 0;
 	atomic<float> longTet = 0;
+	/* Place to meter in the last request */
+	atomic<uint32_t> region = 0;
+	atomic<float> weight = -1;
 
 private:
 	static bool receive(int fd, void *data, size_t size)
@@ -70,6 +76,10 @@ private:
 			while (receive(fd, &request, sizeof(request))) {
 				if (request.art == GCAM_AE_VOLL && !receive(fd, zones.data(), zones.size()))
 					break;
+				if (request.art == GCAM_AE_VOLL) {
+					region = request.bereich;
+					weight = request.bereich_gewicht;
+				}
 				gcam_ae_antwort answer = {};
 				answer.magie = GCAM_AE_MAGIE;
 				answer.final_short_tet = shortTet;
@@ -107,7 +117,8 @@ protected:
 	static constexpr double kLineMs = 5776 / 1307660.0;
 
 	/* lampHz: flicker of the light, depth: how deep; frames: how long */
-	Result film(double shortTet, double longTet, double lampHz, double depth, const string &mains, unsigned int frames = 150)
+	Result film(double shortTet, double longTet, double lampHz, double depth, const string &mains, unsigned int frames = 150,
+		    const ControlList *controls = nullptr)
 	{
 		service_->shortTet = shortTet;
 		service_->longTet = longTet;
@@ -128,6 +139,7 @@ protected:
 		agc.exposureMargin = 32;
 		context.activeState = {};
 		context.activeState.blc.level = 16;
+		context.sensorInfo.analogCrop = Rectangle(0, 0, 4000, 3000);
 
 		const string yaml = "socket: " + path_ + "\nmainsFrequency: " + mains + "\nfallback: {}\n";
 		const string file = path_ + ".yaml";
@@ -141,6 +153,11 @@ protected:
 		if (!data || ae.init(context, *data) || ae.configure(context, {})) {
 			cerr << "Algorithm does not start" << endl;
 			return {};
+		}
+
+		if (controls) {
+			IPAFrameContext frameContext{};
+			ae.queueRequest(context, 0, frameContext, *controls);
 		}
 
 		/* What is set takes effect two frames later */
@@ -227,6 +244,21 @@ protected:
 		bad += check(__LINE__, film(4, 40, 100, 0.3, "-1"), 4 / 1.5, 1.5, 4, 0.4, 150);
 		/* 60 Hz */
 		bad += check(__LINE__, film(50, 60, 120, 0.3, "60"), 1000.0 / 120 * 3, 2, 1.2, 0.005, 15);
+
+		/* The place the user tapped at goes to the library, with some surroundings */
+		if (service_->weight != 0.0f || service_->region != 0) {
+			cerr << "A place without a tap" << endl;
+			bad++;
+		}
+		ControlList tap(controls::controls);
+		const Rectangle spot(2000, 0, 800, 600);
+		tap.set(controls::AfMetering, controls::AfMeteringWindows);
+		tap.set(controls::AfWindows, std::span<const Rectangle>(&spot, 1));
+		film(4, 16, 100, 0, "50", 4, &tap);
+		if (service_->weight != 1.0f || service_->region != GCAM_AE_BEREICH(115, 191, 0, 64)) {
+			cerr << "Wrong place " << hex << service_->region << endl;
+			bad++;
+		}
 
 		service_.reset();
 		unlink(path_.c_str());

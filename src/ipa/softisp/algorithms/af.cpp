@@ -63,9 +63,12 @@ namespace ipa::softisp::algorithms {
 
 LOG_DEFINE_CATEGORY(IPASoftAf)
 
-/* Centre window of the 16x12 focus grid: the middle third of the image */
-static constexpr unsigned int kWinX0 = SwIspStats::kAfWindowX0, kWinX1 = SwIspStats::kAfWindowX1;
-static constexpr unsigned int kWinY0 = SwIspStats::kAfWindowY0, kWinY1 = SwIspStats::kAfWindowY1;
+/*
+ * Smallest window for the phase detection, which splits it into tiles and
+ * compares the two halves of the pixels in each of them. The library of the
+ * HAL refuses a window of 0.2 x 0.2.
+ */
+static constexpr float kPdMinWindow = 0.25f;
 
 /* Estimates in focus after which a changed scene needs no new search */
 static constexpr unsigned int kPdHits = 3;
@@ -112,6 +115,7 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 	context.ctrlMap[&controls::AfMode] =
 		ControlInfo(controls::AfModeValues, controls::AfModeContinuous);
 	context.ctrlMap[&controls::AfTrigger] = ControlInfo(controls::AfTriggerValues);
+	MeteringRegion::addControls(context.ctrlMap, context.sensorInfo.analogCrop);
 	context.ctrlMap[&controls::LensPosition] =
 		ControlInfo(0.0f, 1.0f / macroDistance_, 0.0f);
 
@@ -120,11 +124,17 @@ int Af::init(IPAContext &context, const ValueNode &tuningData)
 
 int Af::configure(IPAContext &context, const IPAConfigInfo &configInfo)
 {
+	/* Also with a fixed focus: the exposure takes the same windows */
+	MeteringRegion::addControls(context.ctrlMap, context.sensorInfo.analogCrop);
+
 	enabled_ = context.configuration.lens.present;
 	if (!enabled_)
 		return 0;
 
+	region_.configure(context.sensorInfo.analogCrop);
+	window_ = {};
 	pdaf_.configure(configInfo);
+	pdaf_.setWindow({});
 	settle_ = startFrames_;
 
 	mode_ = controls::AfModeContinuous;
@@ -153,6 +163,9 @@ void Af::queueRequest(typename Module::Context &context,
 			startSearch(context);
 	}
 
+	if (region_.update(controls))
+		setRegion(context);
+
 	const auto &lensPos = controls.get(controls::LensPosition);
 	if (mode_ == controls::AfModeManual && lensPos) {
 		/* Dioptres are linear in the logical position (lens travel) */
@@ -171,13 +184,58 @@ void Af::queueRequest(typename Module::Context &context,
 	}
 }
 
-/* Focus value of the centre window, normalised by its level, and the level */
-double Af::measure(const SwIspStats *stats, double *luma) const
+/*
+ * A new place to focus at, e.g. a tap. Android's camera applications search
+ * there right away. When the application takes the window back, the lens stays
+ * where it is until the scene changes or the phase detection says otherwise.
+ */
+void Af::setRegion(IPAContext &context)
 {
+	const auto &region = region_.region();
+
+	window_ = MeteringRegion::afWindow(region);
+	if (region)
+		pdaf_.setWindow(region->atLeast(kPdMinWindow, kPdMinWindow));
+	else
+		pdaf_.setWindow({});
+
+	LOG(IPASoftAf, Debug) << "Focus window " << +window_.x0 << "-" << +window_.x1 << " x "
+			      << +window_.y0 << "-" << +window_.y1
+			      << (region ? " (application)" : "");
+
+	if (mode_ != controls::AfModeContinuous)
+		return;
+	if (region || phase_ != Phase::Focused)
+		startSearch(context);
+	else
+		watch();
+}
+
+/* Take the next measurement as the reference of the focused scene */
+void Af::watch()
+{
+	gaf_.reset();
+	focusedFv_ = 0.0;
+	changed_ = 0;
+	pdOff_ = 0;
+}
+
+void Af::prepare([[maybe_unused]] IPAContext &context,
+		 [[maybe_unused]] const uint32_t frame,
+		 [[maybe_unused]] IPAFrameContext &frameContext,
+		 DebayerParams *params)
+{
+	params->afWindow = window_;
+}
+
+/* Focus value of the window, normalised by its level, and the level */
+double Af::measure(const SwIspStats *stats, double *luma)
+{
+	const SwIspStats::AfWindow &w = stats->afWindow;
 	uint64_t fv = 0, count = 0;
 
-	for (unsigned int y = kWinY0; y < kWinY1; y++) {
-		for (unsigned int x = kWinX0; x < kWinX1; x++) {
+	for (unsigned int y = w.y0; y < w.y1; y++) {
+		for (unsigned int x = w.x0; x < w.x1; x++) {
 			const unsigned int z = y * SwIspStats::kAfGridWidth + x;
 			fv += stats->afSharp[z];
 			count += stats->afCount[z];
@@ -186,10 +244,10 @@ double Af::measure(const SwIspStats *stats, double *luma) const
 
 	/* Mean green level (8 bit) of the same window in the downscaled image */
 	uint64_t gSum = 0, gCount = 0;
-	for (unsigned int y = kWinY0 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight;
-	     y < kWinY1 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight; y++) {
-		for (unsigned int x = kWinX0 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth;
-		     x < kWinX1 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth; x++) {
+	for (unsigned int y = w.y0 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight;
+	     y < w.y1 * SwIspStats::kThumbHeight / SwIspStats::kAfGridHeight; y++) {
+		for (unsigned int x = w.x0 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth;
+		     x < w.x1 * SwIspStats::kThumbWidth / SwIspStats::kAfGridWidth; x++) {
 			const unsigned int t = y * SwIspStats::kThumbWidth + x;
 			gSum += stats->thumbSum[1][t];
 			gCount += stats->thumbCount[t];
@@ -479,6 +537,10 @@ void Af::process(IPAContext &context, const uint32_t frame,
 		settle_--;
 		return;
 	}
+
+	/* Statistics from before the window moved */
+	if (!(stats->afWindow == window_))
+		return;
 
 	double luma;
 	const double fv = measure(stats, &luma);

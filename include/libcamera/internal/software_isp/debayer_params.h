@@ -14,6 +14,7 @@
 #include <stdint.h>
 
 #include "libcamera/internal/matrix.h"
+#include "libcamera/internal/software_isp/swisp_stats.h"
 #include "libcamera/internal/vector.h"
 
 namespace libcamera {
@@ -133,6 +134,9 @@ struct DebayerParams {
 	 * bilinear demosaicing of the noise reduced data, 0..1.
 	 */
 	float demosaicHpf = 1.0f;
+
+	/* Zones to gather the focus statistics in */
+	SwIspStats::AfWindow afWindow;
 };
 
 } /* namespace libcamera */

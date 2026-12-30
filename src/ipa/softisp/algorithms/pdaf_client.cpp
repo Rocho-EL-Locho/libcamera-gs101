@@ -250,10 +250,10 @@ PdafClient::Estimate PdafClient::estimate(uint32_t frame, const FrameInfo &info)
 	request.magie = PDAF_MAGIE;
 	request.art = PDAF_BILD;
 	request.kacheln = grid_;
-	request.links = window_[0];
-	request.oben = window_[1];
-	request.rechts = window_[2];
-	request.unten = window_[3];
+	request.links = region_ ? region_->x0 : window_[0];
+	request.oben = region_ ? region_->y0 : window_[1];
+	request.rechts = region_ ? region_->x1 : window_[2];
+	request.unten = region_ ? region_->y1 : window_[3];
 	request.fps = info.fps;
 	request.linse_logisch = info.lensLogical;
 	request.verstaerkung = info.gain;

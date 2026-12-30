@@ -34,6 +34,9 @@ namespace {
 constexpr double kFlickerSceneRatio = 2.0;
 constexpr double kFlickerRecheckMs = 10000.0;
 
+/* Android's camera application meters a larger place than it focuses at */
+constexpr float kRegionFactor = 1.5f;
+
 } /* namespace */
 
 namespace ipa::softisp::algorithms {
@@ -112,6 +115,7 @@ int GcamAe::init(IPAContext &context, const ValueNode &tuningData)
 	}
 
 	payload_.resize(GCAM_AE_MAX_ZONEN * 48);
+	MeteringRegion::addControls(context.ctrlMap, context.sensorInfo.analogCrop);
 
 	return fallback_.init(context, tuningData["fallback"]);
 }
@@ -129,7 +133,25 @@ int GcamAe::configure(IPAContext &context, const IPAConfigInfo &configInfo)
 	flickerSeenMs_ = 0.0;
 	flickerSeenTet_ = 1.0;
 
+	/* The Af algorithm has them as well, but not every camera has a lens to move */
+	region_.configure(context.sensorInfo.analogCrop);
+	MeteringRegion::addControls(context.ctrlMap, context.sensorInfo.analogCrop);
+
 	return fallback_.configure(context, configInfo);
+}
+
+/*
+ * The library of the HAL takes the places to meter itself, that is what
+ * Android's camera applications use when the user taps on the picture.
+ */
+void GcamAe::queueRequest([[maybe_unused]] IPAContext &context,
+			  [[maybe_unused]] const uint32_t frame,
+			  [[maybe_unused]] IPAFrameContext &frameContext,
+			  const ControlList &controls)
+{
+	if (region_.update(controls))
+		LOG(IPASoftGcamAe, Debug) << "Exposure for "
+					  << (region_.region() ? "a place of the application" : "the whole picture");
 }
 
 bool GcamAe::connectService()
@@ -256,6 +278,13 @@ void GcamAe::fillRequest(const IPAContext &context, const IPAFrameContext &frame
 
 	request.min_exposure_time_ms = minExposureMs_;
 	request.max_exposure_time_ms = maxExposureMs_;
+
+	if (region_.region()) {
+		const Region r = region_.region()->grown(kRegionFactor);
+		request.bereich = GCAM_AE_BEREICH(std::lround(r.x0 * 255), std::lround(r.x1 * 255),
+						  std::lround(r.y0 * 255), std::lround(r.y1 * 255));
+		request.bereich_gewicht = 1.0f;
+	}
 }
 
 /*

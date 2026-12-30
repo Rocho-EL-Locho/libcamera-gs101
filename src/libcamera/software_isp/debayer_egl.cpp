@@ -1274,6 +1274,7 @@ void DebayerEGL::process(uint32_t frame, FrameBuffer *input, const std::vector<F
 			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
 			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
 		}
+		stats_->setAfWindow(params.afWindow);
 		stats_->processFrame(frame, 0, inMapped.value());
 	}
 	inDmaSyncer.reset();

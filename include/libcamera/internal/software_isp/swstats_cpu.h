@@ -58,6 +58,7 @@ public:
 	static bool pdGeometry(const StreamConfiguration &inputCfg, unsigned int *offset,
 			       unsigned int *bytes, Size *size);
 	void setWindow(const Rectangle &window);
+	void setAfWindow(const SwIspStats::AfWindow &window);
 	void startFrame(uint32_t frame);
 	void finishFrame(uint32_t frame, uint32_t bufferId);
 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
@@ -112,6 +113,7 @@ private:
 
 	/* Exposure grid and downscaled image, for the packed 10 bit formats */
 	void setupAeGrid();
+	void setupAfColumns();
 	void setAeRow(unsigned int y, unsigned int statsBufferIndex);
 	void accumulateAe(SwIspStats &stats, unsigned int block, unsigned int r,
 			  unsigned int gr, unsigned int gb, unsigned int b);
@@ -152,6 +154,7 @@ private:
 		bool afActive;
 	};
 	std::vector<AeRow> aeRows_;
+	SwIspStats::AfWindow afWindow_;
 	unsigned int afGroupBegin_ = 0;
 	unsigned int afGroupEnd_ = 0;
 
