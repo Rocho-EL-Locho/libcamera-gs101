@@ -835,7 +835,17 @@ void SwStatsCpu::accumulateAf(SwIspStats &stats, const uint8_t *line0, const uin
 	const unsigned int groups = std::min<size_t>({ widthInBytes / 5, afZoneX_.size(),
 						       afGroupEnd_ });
 	const unsigned int begin = afGroupBegin_ > kWarmupGroups ? afGroupBegin_ - kWarmupGroups : 0;
-	float x1 = 0.0f, x2 = 0.0f;
+	if (begin >= groups)
+		return;
+
+	/*
+	 * Start as if the line had always been as bright as its first block.
+	 * From black the step rings into the window and adds a value of its
+	 * own there, more than the picture in scenes with little contrast.
+	 */
+	const uint8_t *first0 = line0 + 5 * begin, *first1 = line1 + 5 * begin;
+	float x1 = first0[0] + first0[1] + first1[0] + first1[1];
+	float x2 = x1;
 	float y1[2] = {}, y2[2] = {};
 
 	for (unsigned int i = begin; i < groups; i++) {
