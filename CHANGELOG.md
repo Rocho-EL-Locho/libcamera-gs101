@@ -1,20 +1,21 @@
 # Changelog
 
-## Unreleased
+## 0.8.0-r57 (2026-12-31)
 
 - Tap to focus and expose, like Android's camera applications: `AfMetering` with `AfMeteringWindows` and `AfWindows` (in pixels of
   `ScalerCropMaximum`, the limits of the control tell how large that is). The autofocus searches at that place right away; when the
   application goes back to `AfMeteringAuto`, the lens stays until the scene changes. The exposure takes the same place with some
   surroundings, also with a fixed focus: libcamera has no such control for it, and Google's library in the gcam AE service takes the
-  place itself (needs the service of `oriole-camera` after 1.1.0, an older one ignores it). Tried with a simulated lens and scene
-  (`test/ipa/metering_region.cpp`) and the real statistics code (`test/swstats-af-window.cpp`), **not on the phone yet**.
+  place itself (needs the service of `oriole-camera` 1.2.0, an older one ignores it). Tried with a simulated lens and scene
+  (`test/ipa/metering_region.cpp`) and the real statistics code (`test/swstats-af-window.cpp`). On the phone the main camera
+  focuses near and far where you tap; **exposure, front camera and video are not tried there yet**.
 - Autofocus: the filters of the focus value no longer ring from the left edge of the window into it. In the first column that added 5 to
   13 % of noise with a textured picture, more with little contrast.
 - No more bands in the image under lamps that flicker with the mains. The exposure time is rounded to whole periods (10 ms with
   50 Hz mains), and in scenes with a lamp in view the short exposure of the tone mapping does not go below one period any more; the
   lamp itself gets a little brighter for that. The frequency comes from the time zone. Android has a flicker sensor next to the rear
   cameras, here the bands themselves are searched for in the rows of the image; without them the short exposures for moving things stay.
-  Tried with simulated cameras and lamps (`test/ipa/flicker.cpp`, `test/ipa/gcam_ae.cpp`), **not on the phone yet**. With 60 Hz
+  Tried with simulated cameras and lamps (`test/ipa/flicker.cpp`, `test/ipa/gcam_ae.cpp`), **not under a real lamp yet**. With 60 Hz
   mains and 30 images per second the bands stand still and are not found, only the rounding works there. Switch: `mainsFrequency: -1`
   in the section `GcamAe:` of the tuning file.
 
